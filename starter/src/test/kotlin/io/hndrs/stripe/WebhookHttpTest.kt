@@ -36,6 +36,12 @@ class WebhookHttpTest : FunSpec() {
     class App {
         val calls = AtomicInteger()
         val updates = AtomicInteger()
+        val emailChanges = AtomicInteger()
+
+        @Bean
+        fun emailHandler() = stripeHandler<Customer>(customerEmailChanged()) { _, _ ->
+            emailChanges.incrementAndGet()
+        }
 
         @Bean
         fun customers() = Customers()
@@ -123,6 +129,9 @@ class WebhookHttpTest : FunSpec() {
                     context.getBean(App::class.java).updates.get() shouldBe 0
                     endpoint.post("cus_test", eventType = "customer.updated") shouldBe 204
                     context.getBean(App::class.java).updates.get() shouldBe 2
+                    context.getBean(App::class.java).emailChanges.get() shouldBe 0
+                    endpoint.post("cus_test", eventType = "customer.updated", previous = """{"email":null}""") shouldBe 204
+                    context.getBean(App::class.java).emailChanges.get() shouldBe 1
                 }
             }
     }
@@ -131,8 +140,13 @@ class WebhookHttpTest : FunSpec() {
         private val url = URI("http://localhost:$port$path")
         private val client = HttpClient.newHttpClient()
 
-        fun post(id: String, secret: String = "whsec_test", eventType: String = "customer.created"): Int {
-            val body = """{"object":"event","type":"$eventType","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id"}}}"""
+        fun post(
+            id: String,
+            secret: String = "whsec_test",
+            eventType: String = "customer.created",
+            previous: String = "{}",
+        ): Int {
+            val body = """{"object":"event","type":"$eventType","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id","email":"new@example.com"},"previous_attributes":$previous}}"""
             val request = HttpRequest.newBuilder(url)
                 .header("Stripe-Signature", Webhook.Signature.generateSignatureHeader(body, secret))
                 .header("Content-Type", "application/json")
