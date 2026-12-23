@@ -4,12 +4,14 @@ import com.google.gson.JsonParser
 import com.stripe.StripeClient
 import com.stripe.model.Event
 import com.stripe.model.StripeObject
+import kotlin.reflect.KClass
 
 class StripeEventContext<out T : StripeObject> internal constructor(
     val event: Event,
     val data: T,
     accounts: StripeAccounts?,
     internal val hasContext: Boolean,
+    resolvers: Map<KClass<*>, StripeArgumentResolver<*>> = emptyMap(),
 ) {
     constructor(event: Event, data: T) : this(event, data, null, supportsContext && event.context != null)
 
@@ -23,6 +25,19 @@ class StripeEventContext<out T : StripeObject> internal constructor(
         checkNotNull(accounts) { "Configure StripeAccounts to access the webhook client" }
             .eventClient(accountId, live)
     }
+
+    private val arguments by lazy { DeliveryArguments(resolvers) }
+
+    suspend inline fun <reified R : Any> resolve(): R = resolve(R::class)
+
+    suspend fun <R : Any> resolve(type: KClass<R>): R =
+        checkNotNull(resolveOrNull(type)) { "No ${type.qualifiedName} found for Stripe event ${event.id}" }
+
+    /** Only an absent record yields null. Missing registrations and lookup failures propagate. */
+    suspend inline fun <reified R : Any> resolveOrNull(): R? = resolveOrNull(R::class)
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun <R : Any> resolveOrNull(type: KClass<R>): R? = arguments.resolve(type, this) as R?
 
     internal val snapshot by lazy { JsonParser.parseString(event.dataObjectDeserializer.rawJson).asJsonObject }
     val previous: Map<String, Any?> = event.data.previousAttributes.orEmpty()

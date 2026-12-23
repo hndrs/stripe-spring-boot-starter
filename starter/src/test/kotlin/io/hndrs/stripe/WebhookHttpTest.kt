@@ -21,6 +21,8 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
 class WebhookHttpTest : FunSpec() {
+    data class Merchant(val account: AccountId?)
+
     class Customers {
         suspend fun exists(id: String): Boolean {
             delay(1)
@@ -38,12 +40,44 @@ class WebhookHttpTest : FunSpec() {
     class App(private val platform: StripeClient) {
         val calls = AtomicInteger()
         val accountCalls = AtomicInteger()
+        val merchantLookups = AtomicInteger()
+
+        @Bean
+        fun merchantResolver() = stripeArgumentResolver<Merchant> {
+            merchantLookups.incrementAndGet()
+            when (accountId?.value) {
+                "acct_missing" -> null
+                "acct_offline" -> error("database unavailable")
+                else -> Merchant(accountId)
+            }
+        }
 
         @StripeEvent(StripeEventType.CUSTOMER__DELETED)
-        suspend fun deleted(customer: Customer, stripe: StripeClient, event: Event) {
+        fun auditDeletion(customer: Customer, merchant: Merchant) {
+            check(customer.id == "cus_test")
+            check(merchant.account == null || merchant.account == AccountId("acct_1"))
+        }
+
+        @StripeEvent(StripeEventType.CUSTOMER__DELETED)
+        suspend fun deleted(customer: Customer, stripe: StripeClient, merchant: Merchant, event: Event) {
+            check(merchant.account?.value == event.account)
             check(customer.id == "cus_test")
             check((stripe === platform) == (event.account == null))
             accountCalls.incrementAndGet()
+        }
+
+        val optionalCalls = AtomicInteger()
+
+        @StripeEvent(StripeEventType.CUSTOMER__UPDATED)
+        suspend fun optional(customer: Customer, event: Event, merchant: Merchant?) {
+            check((merchant == null) == (event.account == "acct_missing"))
+            optionalCalls.incrementAndGet()
+        }
+
+        @StripeEventName("customer.updated")
+        fun optionalSync(customer: Customer, merchant: Merchant?, event: Event) {
+            check((merchant == null) == (event.account == "acct_missing"))
+            optionalCalls.incrementAndGet()
         }
 
         val updates = AtomicInteger()
@@ -142,6 +176,12 @@ class WebhookHttpTest : FunSpec() {
                     endpoint.post("cus_test", eventType = "customer.deleted") shouldBe 204
                     endpoint.post("cus_test", eventType = "customer.deleted", account = "acct_1") shouldBe 204
                     context.getBean(App::class.java).accountCalls.get() shouldBe 2
+                    context.getBean(App::class.java).merchantLookups.get() shouldBe 2
+                    endpoint.post("cus_test", eventType = "customer.deleted", account = "acct_missing") shouldBe 500
+                    endpoint.post("cus_unknown", eventType = "customer.updated", account = "acct_missing") shouldBe 204
+                    context.getBean(App::class.java).optionalCalls.get() shouldBe 2
+                    endpoint.post("cus_unknown", eventType = "customer.updated", account = "acct_offline") shouldBe 500
+                    context.getBean(App::class.java).optionalCalls.get() shouldBe 2
                     endpoint.post("cus_unknown", eventType = "customer.updated") shouldBe 204
                     context.getBean(App::class.java).updates.get() shouldBe 0
                     endpoint.post("cus_test", eventType = "customer.updated") shouldBe 204

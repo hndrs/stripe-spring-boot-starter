@@ -18,6 +18,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import kotlin.reflect.KClass
 import kotlin.reflect.full.callSuspend
+import kotlin.reflect.full.valueParameters
 import kotlin.reflect.jvm.kotlinFunction
 
 @Target(AnnotationTarget.FUNCTION)
@@ -35,7 +36,10 @@ annotation class StripeEventName(
     val condition: KClass<out StripeCondition<*>> = StripeCondition::class,
 )
 
-internal fun annotatedHandlers(factory: ConfigurableListableBeanFactory): List<StripeHandler<*>> =
+internal fun annotatedHandlers(
+    factory: ConfigurableListableBeanFactory,
+    argumentTypes: Set<KClass<*>>,
+): List<StripeHandler<*>> =
     factory.getBeanNamesForType(Any::class.java, false, false).flatMap { name ->
         val type = factory.getType(name, false) ?: return@flatMap emptyList()
         val methods = MethodIntrospector.selectMethods(
@@ -44,12 +48,26 @@ internal fun annotatedHandlers(factory: ConfigurableListableBeanFactory): List<S
                 it.isAnnotationPresent(StripeEvent::class.java) || it.isAnnotationPresent(StripeEventName::class.java)
             },
         )
-        methods.map { method -> handlerFor(method, factory) { factory.getBean(name) } }
+        methods.map { method -> handlerFor(method, factory, argumentTypes) { factory.getBean(name) } }
     }
+
+private fun argumentFor(
+    type: Class<*>,
+    nullable: Boolean,
+    argumentTypes: Set<KClass<*>>,
+    method: Method,
+): suspend StripeEventContext<*>.() -> Any? {
+    if (type == Event::class.java) return { event }
+    if (type == StripeClient::class.java) return { stripe }
+    val argumentType = type.kotlin
+    require(argumentType in argumentTypes) { "No Stripe argument resolver for ${type.name} on $method" }
+    return { if (nullable) resolveOrNull(argumentType) else resolve(argumentType) }
+}
 
 private fun handlerFor(
     method: Method,
     factory: ConfigurableListableBeanFactory,
+    argumentTypes: Set<KClass<*>>,
     bean: () -> Any,
 ): StripeHandler<*> {
     val suspending = KotlinDetector.isSuspendingFunction(method)
@@ -57,9 +75,13 @@ private fun handlerFor(
     val extras = parameters.drop(1)
     require(Modifier.isPublic(method.modifiers) && !Modifier.isStatic(method.modifiers) &&
         parameters.isNotEmpty() && StripeObject::class.java.isAssignableFrom(parameters.first()) &&
-        extras.distinct().size == extras.size &&
-        extras.all { it == Event::class.java || it == StripeClient::class.java }
-    ) { "@StripeEvent requires a public instance method with a Stripe model and optional Event and StripeClient: $method" }
+        extras.distinct().size == extras.size
+    ) { "@StripeEvent requires a public instance method with a Stripe model and distinct arguments: $method" }
+    val kotlinParameters = method.kotlinFunction?.valueParameters
+    val arguments = extras.mapIndexed { index, type ->
+        val nullable = kotlinParameters?.getOrNull(index + 1)?.type?.isMarkedNullable == true
+        argumentFor(type, nullable, argumentTypes, method)
+    }
     val supportedReturn = when {
         suspending -> method.kotlinFunction?.returnType?.classifier == Unit::class
         else -> method.returnType == Void.TYPE || method.returnType == Mono::class.java
@@ -77,12 +99,8 @@ private fun handlerFor(
     val conditionType = event?.condition ?: requireNotNull(raw).condition
     return factory.bindHandler(eventName, type, conditionType, method) {
         val target = bean()
-        val args = Array<Any>(parameters.size) { index ->
-            when {
-                index == 0 -> data
-                parameters[index] == Event::class.java -> this.event
-                else -> stripe
-            }
+        val args = Array<Any?>(parameters.size) { index ->
+            if (index == 0) data else arguments[index - 1](this)
         }
         val invocable = AopUtils.selectInvocableMethod(method, target.javaClass)
         if (suspending) {

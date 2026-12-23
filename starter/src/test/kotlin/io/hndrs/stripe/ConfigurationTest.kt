@@ -92,6 +92,14 @@ class ConfigurationTest : FunSpec({
             }
     }
 
+    test("an unregistered domain argument fails at startup") {
+        runner.withUserConfiguration(MissingResolverListener::class.java)
+            .withPropertyValues("hndrs.stripe.signing-secret=whsec_test").run { context ->
+                val failure = generateSequence(context.startupFailure) { it.cause }.last()
+                failure.message.orEmpty().contains("No Stripe argument resolver for") shouldBe true
+            }
+    }
+
     test("a missing condition bean fails startup instead of running the handler unconditionally") {
         runner.withUserConfiguration(MissingConditionListener::class.java)
             .withPropertyValues("hndrs.stripe.signing-secret=whsec_test").run { context ->
@@ -118,6 +126,14 @@ class ConfigurationTest : FunSpec({
             }
     }
 }) {
+    @Configuration(proxyBeanMethods = false)
+    class MissingResolverListener {
+        @StripeEvent(StripeEventType.CUSTOMER__CREATED)
+        fun created(customer: Customer, merchant: Merchant) = Unit
+    }
+
+    class Merchant
+
     @Configuration(proxyBeanMethods = false)
     class MissingConditionListener {
         @StripeEventName("invoice.paid", condition = InvoiceCondition::class)

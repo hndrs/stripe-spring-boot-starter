@@ -150,7 +150,16 @@ class StripeWebhooks(
     private val signingSecret: String,
     handlers: List<StripeHandler<*>>,
     private val accounts: StripeAccounts? = null,
+    resolvers: List<StripeArgumentResolver<*>> = emptyList(),
 ) {
+    private val arguments = buildMap {
+        for (resolver in resolvers) {
+            require(put(resolver.type, resolver) == null) {
+                "Multiple Stripe argument resolvers for ${resolver.type.qualifiedName}"
+            }
+        }
+    }
+
     private val routes = handlers.flatMap { handler ->
         handler.eventTypes.map { it to handler }
     }.groupBy({ it.first }, { it.second })
@@ -183,7 +192,7 @@ class StripeWebhooks(
         val hasContext = if (supportsContext) event.context != null else {
             JsonParser.parseString(payload).asJsonObject.get("context")?.isJsonNull == false
         }
-        val delivery = StripeEventContext(event, value, accounts, hasContext)
+        val delivery = StripeEventContext(event, value, accounts, hasContext, arguments)
         var result = Delivery.IGNORED
         for (handler in matching) {
             if (handler.dispatch(delivery)) result = Delivery.HANDLED
