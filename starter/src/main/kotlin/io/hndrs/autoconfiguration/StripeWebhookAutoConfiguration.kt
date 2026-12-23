@@ -4,6 +4,7 @@ import com.stripe.Stripe
 import com.stripe.StripeClient
 import io.hndrs.stripe.ConnectedAccountResolver
 import io.hndrs.stripe.StripeAccounts
+import io.hndrs.stripe.StripeArgumentResolver
 import io.hndrs.stripe.StripeEventWebhook
 import io.hndrs.stripe.StripeHandler
 import io.hndrs.stripe.StripeWebhooks
@@ -57,10 +58,12 @@ class StripeWebhookAutoConfiguration {
         @Value("\${hndrs.stripe.webhook.registration.mode:DISABLED}") mode: RegistrationMode,
         @Value("\${hndrs.stripe.webhook.endpoint-id:}") endpointId: String,
         handlers: List<StripeHandler<*>>,
+        resolvers: List<StripeArgumentResolver<*>>,
         factory: ConfigurableListableBeanFactory,
     ): StripeEventWebhook {
-        val routes = handlers + annotatedHandlers(factory)
-        val webhooks = StripeWebhooks(secret, routes, factory.getBeanProvider(StripeAccounts::class.java).ifAvailable)
+        val routes = handlers + annotatedHandlers(factory, resolvers.map { it.type }.toSet())
+        val accounts = factory.getBeanProvider(StripeAccounts::class.java).ifAvailable
+        val webhooks = StripeWebhooks(secret, routes, accounts, resolvers)
         if (mode == RegistrationMode.ADDITIVE && routes.isNotEmpty()) {
             require(endpointId.isNotBlank()) { "Set hndrs.stripe.webhook.endpoint-id for ADDITIVE registration" }
             val client = factory.getBean(StripeClient::class.java)

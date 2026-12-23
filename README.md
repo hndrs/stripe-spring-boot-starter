@@ -285,6 +285,75 @@ This registers a route in your application. Configure its public URL separately
 in Stripe or forward events with the Stripe CLI.
 See the [local setup guide](GETTING_STARTED_GUIDE.md) and [sample](sample).
 
+## Resolve domain objects in webhook handlers
+
+Register a suspending lookup for an application type. Conditions, handlers and
+other resolvers can call `resolve<T>()` on the event context. For example, a
+Connect handler can find the merchant that owns the subscription.
+
+```kotlin
+val merchantResolver = stripeArgumentResolver<Merchant> {
+    accountId?.let { merchants.findByAccountId(it) }
+}
+val ownerResolver = stripeArgumentResolver<Owner> {
+    users.requireOwner(resolve<Merchant>())
+}
+
+val eligible = condition<Subscription>("Enterprise") { resolveOrNull<Merchant>()?.isEnterprise == true }
+val converted = stripeHandler<Subscription>(trialBecameActive() and connectedAccount() and eligible) {
+    onboarding.activate(resolve<Merchant>(), resolve<Owner>())
+}
+
+val webhooks = StripeWebhooks(
+    signingSecret,
+    handlers = listOf(converted),
+    resolvers = listOf(merchantResolver, ownerResolver),
+)
+```
+
+With Spring Boot, expose each resolver as a bean. Annotated handlers can
+request its result by type after the Stripe model, alongside `Event` or
+`StripeClient`. No parameter annotations are required.
+
+```kotlin
+@Bean
+fun merchantResolver(merchants: MerchantRepository) = stripeArgumentResolver<Merchant> {
+    accountId?.let { merchants.findByAccountId(it) }
+}
+
+class ConnectedTrial : StripeCondition<Subscription> by
+    (trialBecameActive() and connectedAccount())
+
+@Bean
+fun connectedTrial() = ConnectedTrial()
+
+@StripeEvent(condition = ConnectedTrial::class)
+suspend fun converted(subscription: Subscription, merchant: Merchant) {
+    onboarding.activate(merchant, subscription.id)
+}
+```
+
+Use one resolver per concrete, non-generic result class. Duplicate registrations
+and missing resolvers for annotated arguments fail at startup. Kotlin lookups
+are checked when requested. A delivery shares each lookup, including concurrent
+requests for the same object. A new delivery starts with an empty cache.
+Resolver exceptions and circular dependencies fail processing.
+
+### Missing records
+
+Return `null` from the resolver when a record is absent. The delivery caches
+that result too. Choose how each consumer handles it.
+
+| Kotlin lookup | Spring handler parameter | When the record is absent |
+| --- | --- | --- |
+| `resolve<Merchant>()` | `merchant: Merchant` | Fail processing |
+| `resolveOrNull<Merchant>()` | `merchant: Merchant?` | Return or inject `null` |
+
+To skip just one handler, add a condition such as
+`condition<Subscription>("KnownMerchant") { resolveOrNull<Merchant>() != null }`.
+Other handlers still run. Optional lookups still require a registered resolver.
+Let database and network errors propagate so a temporary outage fails delivery.
+
 ## Adding subscriptions to an existing endpoint
 
 Provision the endpoint in Stripe and supply its signing secret to the application.
