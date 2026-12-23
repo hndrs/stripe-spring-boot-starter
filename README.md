@@ -57,6 +57,120 @@ annotation, replace `@StripeEvent("customer.subscription.updated")` with
 `@StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)` or use
 `@StripeEventName` to keep the string.
 
+## Business conditions
+
+A `StripeCondition<T>` can inspect the verified event, the current Stripe model
+and the previous attributes. `previous` is empty when Stripe omits the field.
+Use `containsKey` to distinguish a missing attribute from a previous null value.
+
+```kotlin
+import io.hndrs.stripe.*
+
+val trialConverted = transitioned(Subscription::getStatus, from = "trialing", to = "active")
+val internal = hasMetadata("internal", "true")
+
+class WelcomeCustomer(customers: CustomerRepository) : StripeCondition<Subscription> by (
+    StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED and
+        trialConverted and !internal and
+        condition<Subscription>("CustomerExists") { customers.existsByStripeId(data.customer) }
+)
+
+val welcome = stripeHandler<Subscription>(
+    condition = WelcomeCustomer(customers),
+    name = "Billing.welcome",
+) { subscription, _ ->
+    onboarding.welcome(subscription.customer)
+}
+```
+
+Compose predicates in Kotlin with `and`, `or` and `!`. Both binary operators
+short-circuit from left to right. Use parentheses when mixing them. In this
+example the repository lookup can suspend and runs only for converted,
+external customers.
+
+### Built-in conditions
+
+Use a Stripe Java getter reference, a Kotlin property reference or a top-level
+Stripe field name. Java getter references work with the default Kotlin compiler
+settings. For example, `Subscription::getCancelAtPeriodEnd` maps to
+`cancel_at_period_end`.
+
+```kotlin
+val trialEnded = changedFrom(Subscription::getStatus, "trialing")
+val activated = changedTo("status", "active")
+val cancellationChanged = changed(Subscription::getCancelAtPeriodEnd)
+val converted = transitioned("status", from = "trialing", to = "active")
+val enterprise = hasMetadata("tier", "enterprise")
+val productionConversion = converted and enterprise and liveMode()
+```
+
+All change predicates require the field in `previous_attributes`. String-based
+current values are compared as JSON scalars. A missing field differs from
+an explicit null. Use a custom condition for nested objects. `hasMetadata(key)`
+checks key presence on models with metadata. `liveMode()` and `testMode()`
+check the event's `livemode` flag. Neither matches a missing flag.
+
+### Event routing
+
+An event type is a condition. The single-event shorthand
+`stripeHandler<T>(type, condition)` combines `eventType(type) and condition`.
+Use `eventType("custom.event")` for raw names. To route multiple events to
+one handler, combine events carrying the same model.
+
+```kotlin
+val changed = StripeEventType.CUSTOMER__SUBSCRIPTION__CREATED or
+    StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED
+
+val handler = stripeHandler<Subscription>(changed and !internal) { subscription, _ ->
+    sync(subscription)
+}
+```
+
+The router and additive registration derive distinct event names without
+running predicates. AND intersects possible names and OR takes their union.
+Custom predicates and negations alone are unbounded. Registration rejects
+unbounded scopes such as `changed or internal` and empty intersections.
+Use `handler.eventTypes` for all names. The singular `eventType` is null
+when more than one name is possible.
+
+A false result skips only that handler. If every handler skips, the result is
+`Delivery.IGNORED`. Exceptions propagate like handler failures.
+
+### Debugging conditions
+
+Enable the SLF4J logger `io.hndrs.stripe.conditions` at DEBUG. In Spring Boot:
+
+```properties
+logging.level.io.hndrs.stripe.conditions=DEBUG
+```
+
+Registration prints the expression. Each routed delivery logs the event ID,
+handler name, decisions and elapsed evaluation time. For example, a failed
+transition check skips the subsequent lookup.
+
+```text
+Stripe event evt_123 | Handler: Billing.welcome
+✗ AND
+├── ✗ AND
+│   ├── ✗ AND
+│   │   ├── ✓ EventType(customer.subscription.updated)
+│   │   └── ✗ Transitioned(status, trialing → active)
+│   └── ○ NOT (skipped)
+│       └── ○ HasMetadata(internal) (skipped)
+└── ○ CustomerExists (skipped)
+Result: SKIPPED (0ms)
+```
+
+An exclamation mark identifies an exception. Use static labels without
+sensitive data. Status transitions display the configured status names.
+Reports omit payloads, predicate inputs and exception messages.
+No report is allocated during normal dispatch with DEBUG disabled.
+
+Use `rule.expression.render()` to inspect a tree without executing it.
+For tests, `val report = rule.evaluate(context)` runs the expression once.
+Inspect `report.matched`, `report.status`, `report.children` or `report.render()`.
+Evaluating a rule explicitly is a separate invocation from dispatch.
+
 ## Spring Boot 4
 
 Alongside your MVC or WebFlux starter, declare both dependencies.
@@ -85,6 +199,19 @@ class Billing {
     suspend fun updated(subscription: Subscription, event: Event) {
         println("Subscription ${subscription.id} changed in ${event.id}")
     }
+}
+```
+
+Both `@StripeEvent` and `@StripeEventName` accept one optional condition class.
+Register the composed condition as a Spring bean, for example with
+`@Bean fun welcomeCustomer(customers: CustomerRepository) = WelcomeCustomer(customers)`.
+Spring resolves the bean and checks its model type at startup. Omit the event
+on `@StripeEvent` when the condition already restricts the possible event names.
+
+```kotlin
+@StripeEvent(condition = WelcomeCustomer::class)
+suspend fun onConversion(subscription: Subscription) {
+    onboarding.welcome(subscription.customer)
 }
 ```
 

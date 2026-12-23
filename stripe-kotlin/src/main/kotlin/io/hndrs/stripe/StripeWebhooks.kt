@@ -8,6 +8,7 @@ import com.stripe.model.StripeObject
 import com.stripe.net.Webhook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 
 /** Event names supplied by the application's Stripe Java SDK. */
 typealias StripeEventType = com.stripe.param.WebhookEndpointCreateParams.EnabledEvent
@@ -16,20 +17,78 @@ typealias StripeEventType = com.stripe.param.WebhookEndpointCreateParams.Enabled
 suspend fun <T> StripeClient.await(request: StripeClient.() -> T): T =
     withContext(Dispatchers.IO) { request(this@await) }
 
+private val conditionLog = LoggerFactory.getLogger("io.hndrs.stripe.conditions")
+
+private fun <T : StripeObject> eventSelector(name: String, condition: StripeCondition<T>?): StripeCondition<T> {
+    val selector = eventType(name)
+    return if (condition == null) selector else selector and condition
+}
+
 class StripeHandler<T : StripeObject>(
-    val eventType: String,
     private val type: Class<T>,
+    condition: StripeCondition<T>,
+    private val name: String = type.simpleName,
     private val receive: suspend (T, Event) -> Unit,
 ) {
-    init {
-        require(eventType.isNotBlank() && eventType != "*") { "Specify a concrete Stripe event name" }
+    constructor(
+        eventType: String,
+        type: Class<T>,
+        condition: StripeCondition<T>?,
+        receive: suspend (T, Event) -> Unit,
+    ) : this(type, eventSelector(eventType, condition), type.simpleName, receive)
+
+    constructor(eventType: String, type: Class<T>, receive: suspend (T, Event) -> Unit) :
+        this(eventType, type, null, receive)
+
+    private val root = condition.expression
+    val eventTypes = requireNotNull((root.scope as? EventScope.Restricted)?.events) {
+        "Unbounded condition for $name. Include an event type on every OR branch."
     }
 
-    internal suspend fun dispatch(value: StripeObject, event: Event) {
-        check(type.isInstance(value)) { "Expected ${type.name} for $eventType, received ${value.javaClass.name}" }
-        receive(type.cast(value), event)
+    /** Null for a handler subscribed to multiple event types. */
+    val eventType: String? get() = eventTypes.singleOrNull()
+
+    init {
+        require(eventTypes.isNotEmpty()) { "No event can satisfy the condition for $name" }
+    }
+
+    internal fun logRegistration() {
+        if (conditionLog.isDebugEnabled) conditionLog.debug("Registered Stripe handler {}\n{}", name, root.render())
+    }
+
+    internal suspend fun dispatch(value: StripeObject, event: Event): Boolean {
+        check(type.isInstance(value)) { "Expected ${type.name} for ${event.type}, received ${value.javaClass.name}" }
+        val model = type.cast(value)
+        val context = StripeEventContext(event, model)
+        val matched = if (conditionLog.isDebugEnabled) trace(context) else root.matches(context)
+        if (matched) receive(model, event)
+        return matched
+    }
+
+    private suspend fun trace(context: StripeEventContext<T>): Boolean {
+        val report = ConditionReport(root)
+        val start = System.nanoTime()
+        try {
+            return root.run(context, report)
+        } finally {
+            val result = when (report.status) {
+                ConditionStatus.MATCHED -> "MATCHED"
+                ConditionStatus.ERROR -> "ERROR"
+                else -> "SKIPPED"
+            }
+            conditionLog.debug(
+                "Stripe event {} | Handler: {}\n{}\nResult: {} ({}ms)",
+                context.event.id, name, report.render(), result, (System.nanoTime() - start) / 1_000_000,
+            )
+        }
     }
 }
+
+inline fun <reified T : StripeObject> stripeHandler(
+    condition: StripeCondition<T>,
+    name: String = T::class.java.simpleName,
+    noinline receive: suspend (T, Event) -> Unit,
+) = StripeHandler(T::class.java, condition, name, receive)
 
 inline fun <reified T : StripeObject> stripeHandler(
     eventType: StripeEventType,
@@ -41,6 +100,18 @@ inline fun <reified T : StripeObject> stripeHandler(
     noinline receive: suspend (T, Event) -> Unit,
 ) = StripeHandler(eventType, T::class.java, receive)
 
+inline fun <reified T : StripeObject> stripeHandler(
+    eventType: StripeEventType,
+    condition: StripeCondition<T>,
+    noinline receive: suspend (T, Event) -> Unit,
+) = stripeHandler<T>(eventType.value, condition, receive)
+
+inline fun <reified T : StripeObject> stripeHandler(
+    eventType: String,
+    condition: StripeCondition<T>,
+    noinline receive: suspend (T, Event) -> Unit,
+) = StripeHandler(eventType, T::class.java, condition, receive)
+
 enum class Delivery { REJECTED, IGNORED, HANDLED }
 
 /** Stripe v1 snapshot events. A normal return acknowledges delivery. Handler failures propagate. */
@@ -48,11 +119,16 @@ class StripeWebhooks(
     private val signingSecret: String,
     handlers: List<StripeHandler<*>>,
 ) {
-    private val routes = handlers.groupBy { it.eventType }
+    private val routes = handlers.flatMap { handler ->
+        handler.eventTypes.map { it to handler }
+    }.groupBy({ it.first }, { it.second })
 
     val eventTypes: Set<String> get() = routes.keys.toSet()
 
-    init { require(signingSecret.isNotBlank()) }
+    init {
+        require(signingSecret.isNotBlank())
+        handlers.forEach { it.logRegistration() }
+    }
 
     suspend fun receive(payload: String, signature: String): Delivery {
         // The SDK expects key=value pairs and parses the timestamp as a Long.
@@ -71,7 +147,10 @@ class StripeWebhooks(
         val value = event.dataObjectDeserializer.getObject().orElseThrow {
             IllegalStateException("Cannot decode ${event.type} with Stripe API version ${event.apiVersion}")
         }
-        for (handler in matching) handler.dispatch(value, event)
-        return Delivery.HANDLED
+        var result = Delivery.IGNORED
+        for (handler in matching) {
+            if (handler.dispatch(value, event)) result = Delivery.HANDLED
+        }
+        return result
     }
 }

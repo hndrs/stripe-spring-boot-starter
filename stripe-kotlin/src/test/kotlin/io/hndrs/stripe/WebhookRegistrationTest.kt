@@ -37,9 +37,8 @@ private class StripeApi(var events: String? = null) : AutoCloseable {
 
 class WebhookRegistrationTest : FunSpec({
     val webhooks = StripeWebhooks("whsec_test", listOf(
-        stripeHandler<Customer>(StripeEventType.CUSTOMER__CREATED) { _, _ -> },
+        stripeHandler<Customer>(StripeEventType.CUSTOMER__CREATED or StripeEventType.CUSTOMER__UPDATED) { _, _ -> },
         stripeHandler<Customer>("customer.created") { _, _ -> },
-        stripeHandler<Customer>("customer.updated") { _, _ -> },
     ))
 
     test("adds distinct handler events while preserving unfamiliar subscriptions") {
