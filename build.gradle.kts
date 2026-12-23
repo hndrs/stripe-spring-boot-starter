@@ -28,7 +28,9 @@ subprojects {
     tasks.withType<Test>().configureEach { useJUnitPlatform() }
     tasks.withType<JacocoReport>().configureEach { reports.xml.required.set(true) }
     dependencies {
-        "testImplementation"(kotlin("test-junit5"))
+        "testImplementation"(platform("io.kotest:kotest-bom:6.3.0"))
+        "testImplementation"("io.kotest:kotest-runner-junit5")
+        "testImplementation"("io.kotest:kotest-assertions-core")
         "testImplementation"(platform("org.junit:junit-bom:6.0.3"))
         "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     }

@@ -3,21 +3,22 @@ package io.hndrs.stripe
 import com.stripe.Stripe
 import com.stripe.model.Customer
 import com.stripe.net.Webhook
+import io.kotest.assertions.assertSoftly
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.test.Test
-import kotlin.test.assertEquals
 
-class WebhookHttpTest {
+class WebhookHttpTest : FunSpec() {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     class App {
@@ -51,8 +52,15 @@ class WebhookHttpTest {
         }
     }
 
-    @Test fun mvc() = exercise(WebApplicationType.SERVLET)
-    @Test fun webflux() = exercise(WebApplicationType.REACTIVE)
+    init {
+        test("MVC verifies signatures, awaits handlers and reports failures") {
+            exercise(WebApplicationType.SERVLET)
+        }
+
+        test("WebFlux verifies signatures, awaits handlers and reports failures") {
+            exercise(WebApplicationType.REACTIVE)
+        }
+    }
 
     private fun exercise(type: WebApplicationType) {
         SpringApplicationBuilder(App::class.java).web(type)
@@ -68,10 +76,12 @@ class WebhookHttpTest {
                         .POST(HttpRequest.BodyPublishers.ofString(body)).build()
                     return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
                 }
-                assertEquals(400, post("cus_test", "wrong"))
-                assertEquals(204, post("cus_test"))
-                assertEquals(4, context.getBean(App::class.java).calls.get())
-                assertEquals(500, post("cus_failure"))
+                assertSoftly {
+                    post("cus_test", "wrong") shouldBe 400
+                    post("cus_test") shouldBe 204
+                    context.getBean(App::class.java).calls.get() shouldBe 4
+                    post("cus_failure") shouldBe 500
+                }
             }
     }
 }

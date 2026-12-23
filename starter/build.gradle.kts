@@ -7,7 +7,8 @@ dependencies {
     implementation("org.springframework:spring-web")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
     implementation(kotlin("reflect"))
-    testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.springframework.boot:spring-boot-test")
+    testImplementation("org.assertj:assertj-core")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc")
     testImplementation("org.springframework.boot:spring-boot-starter-webflux")
 }
