@@ -66,12 +66,8 @@ Use `containsKey` to distinguish a missing attribute from a previous null value.
 ```kotlin
 import io.hndrs.stripe.*
 
-val trialConverted = condition<Subscription>("TrialConverted") {
-    previous["status"] == "trialing" && data.status == "active"
-}
-val internal = condition<Subscription>("InternalCustomer") {
-    data.metadata?.get("internal") == "true"
-}
+val trialConverted = transitioned(Subscription::getStatus, from = "trialing", to = "active")
+val internal = hasMetadata("internal", "true")
 
 class WelcomeCustomer(customers: CustomerRepository) : StripeCondition<Subscription> by (
     StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED and
@@ -91,6 +87,28 @@ Compose predicates in Kotlin with `and`, `or` and `!`. Both binary operators
 short-circuit from left to right. Use parentheses when mixing them. In this
 example the repository lookup can suspend and runs only for converted,
 external customers.
+
+### Built-in conditions
+
+Use a Stripe Java getter reference, a Kotlin property reference or a top-level
+Stripe field name. Java getter references work with the default Kotlin compiler
+settings. For example, `Subscription::getCancelAtPeriodEnd` maps to
+`cancel_at_period_end`.
+
+```kotlin
+val trialEnded = changedFrom(Subscription::getStatus, "trialing")
+val activated = changedTo("status", "active")
+val cancellationChanged = changed(Subscription::getCancelAtPeriodEnd)
+val converted = transitioned("status", from = "trialing", to = "active")
+val enterprise = hasMetadata("tier", "enterprise")
+val productionConversion = converted and enterprise and liveMode()
+```
+
+All change predicates require the field in `previous_attributes`. String-based
+current values are compared as JSON scalars. A missing field differs from
+an explicit null. Use a custom condition for nested objects. `hasMetadata(key)`
+checks key presence on models with metadata. `liveMode()` and `testMode()`
+check the event's `livemode` flag. Neither matches a missing flag.
 
 ### Event routing
 
@@ -136,15 +154,16 @@ Stripe event evt_123 | Handler: Billing.welcome
 ├── ✗ AND
 │   ├── ✗ AND
 │   │   ├── ✓ EventType(customer.subscription.updated)
-│   │   └── ✗ TrialConverted
+│   │   └── ✗ Transitioned(status, trialing → active)
 │   └── ○ NOT (skipped)
-│       └── ○ InternalCustomer (skipped)
+│       └── ○ HasMetadata(internal) (skipped)
 └── ○ CustomerExists (skipped)
 Result: SKIPPED (0ms)
 ```
 
 An exclamation mark identifies an exception. Use static labels without
-sensitive data. Reports omit payloads, predicate inputs and exception messages.
+sensitive data. Status transitions display the configured status names.
+Reports omit payloads, predicate inputs and exception messages.
 No report is allocated during normal dispatch with DEBUG disabled.
 
 Use `rule.expression.render()` to inspect a tree without executing it.

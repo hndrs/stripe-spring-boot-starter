@@ -1,9 +1,11 @@
 package io.hndrs.stripe
 
+import com.google.gson.JsonParser
 import com.stripe.model.Event
 import com.stripe.model.StripeObject
 
 class StripeEventContext<out T : StripeObject>(val event: Event, val data: T) {
+    internal val snapshot by lazy { JsonParser.parseString(event.dataObjectDeserializer.rawJson).asJsonObject }
     val previous: Map<String, Any?> = event.data.previousAttributes.orEmpty()
 }
 
