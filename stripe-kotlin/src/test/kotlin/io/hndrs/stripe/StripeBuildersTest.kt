@@ -71,6 +71,42 @@ class StripeBuildersTest : FunSpec({
         }
     }
 
+    test("the default client works without SDK customization or account mappings") {
+        val accounts = stripeAccounts("sk_test_example") {}
+        accounts.withPlatform { this } shouldBe accounts.platformClient
+    }
+
+    test("rejects a second client configuration instead of replacing the first") {
+        val failure = shouldThrow<IllegalArgumentException> {
+            stripeAccounts("sk_test_example") {
+                client { setMaxNetworkRetries(2) }
+                client { setMaxNetworkRetries(3) }
+            }
+        }
+        failure.message shouldBe "Configure the Stripe client only once"
+    }
+
+    test("a webhook cannot silently switch account configurations") {
+        val first = stripeAccounts("sk_test_first") {}
+        val second = stripeAccounts("sk_test_second") {}
+        val failure = shouldThrow<IllegalArgumentException> {
+            stripeWebhooks(secret) {
+                accounts(first)
+                accounts(second)
+            }
+        }
+        failure.message shouldBe "Configure Stripe accounts only once"
+    }
+
+    test("rejects identifier types whose generic arguments are erased at runtime") {
+        val failure = shouldThrow<IllegalArgumentException> {
+            stripeAccounts("sk_test_example") {
+                resolver<List<MerchantId>> { AccountId("acct_1") }
+            }
+        }
+        failure.message shouldBe "Use a concrete identifier type instead of kotlin.collections.List"
+    }
+
     test("duplicate mappings fail during configuration") {
         shouldThrow<IllegalArgumentException> {
             stripeAccounts("sk_test_example") {
