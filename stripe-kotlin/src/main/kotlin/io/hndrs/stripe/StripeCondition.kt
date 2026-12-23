@@ -1,10 +1,29 @@
 package io.hndrs.stripe
 
 import com.google.gson.JsonParser
+import com.stripe.StripeClient
 import com.stripe.model.Event
 import com.stripe.model.StripeObject
 
-class StripeEventContext<out T : StripeObject>(val event: Event, val data: T) {
+class StripeEventContext<out T : StripeObject> internal constructor(
+    val event: Event,
+    val data: T,
+    accounts: StripeAccounts?,
+    internal val hasContext: Boolean,
+) {
+    constructor(event: Event, data: T) : this(event, data, null, supportsContext && event.context != null)
+
+    // Capture routing inputs before handing the mutable SDK event to application code.
+    val accountId: AccountId? = event.account?.let(::AccountId)
+    private val live = event.livemode
+
+    /** Shared across conditions and handlers for this delivery. Use await for blocking SDK calls. */
+    val stripe: StripeClient by lazy {
+        check(!hasContext) { "Stripe authentication contexts are unsupported for webhook client access" }
+        checkNotNull(accounts) { "Configure StripeAccounts to access the webhook client" }
+            .eventClient(accountId, live)
+    }
+
     internal val snapshot by lazy { JsonParser.parseString(event.dataObjectDeserializer.rawJson).asJsonObject }
     val previous: Map<String, Any?> = event.data.previousAttributes.orEmpty()
 }

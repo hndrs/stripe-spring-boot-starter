@@ -25,6 +25,7 @@ class ConfigurationTest : FunSpec({
             .run { context ->
                 assertSoftly {
                     context.containsBean("stripeClient") shouldBe false
+                    context.containsBean("stripeAccounts") shouldBe false
                     context.containsBean("stripeEventWebhook") shouldBe false
                 }
             }
@@ -37,6 +38,7 @@ class ConfigurationTest : FunSpec({
             .run { context ->
                 assertSoftly {
                     context.containsBean("stripeClient") shouldBe false
+                    context.containsBean("stripeAccounts") shouldBe false
                     context.containsBean("stripeEventWebhook") shouldBe true
                 }
             }
@@ -64,17 +66,29 @@ class ConfigurationTest : FunSpec({
     test("creates a client without enabling webhooks") {
         runner.withPropertyValues("hndrs.stripe.api-key=sk_test_example").run { context ->
             assertSoftly {
-                context.getBeansOfType(StripeClient::class.java).size shouldBe 1
+                context.getBean(StripeAccounts::class.java).platformClient should
+                    beTheSameInstanceAs(context.getBean(StripeClient::class.java))
                 context.getBeansOfType(StripeEventWebhook::class.java).size shouldBe 0
             }
         }
+    }
+
+    test("uses a custom account configuration for the platform client") {
+        val accounts = StripeAccounts("sk_test_custom")
+        runner.withPropertyValues("hndrs.stripe.api-key=sk_test_example")
+            .withBean(StripeAccounts::class.java, { accounts }).run {
+                it.getBean(StripeClient::class.java) should beTheSameInstanceAs(accounts.platformClient)
+            }
     }
 
     test("preserves an existing Stripe client") {
         val client = StripeClient("sk_test_custom")
         runner.withPropertyValues("hndrs.stripe.api-key=sk_test_example")
             .withBean(StripeClient::class.java, { client }).run {
-                it.getBean(StripeClient::class.java) should beTheSameInstanceAs(client)
+                assertSoftly {
+                    it.getBean(StripeClient::class.java) should beTheSameInstanceAs(client)
+                    it.containsBean("stripeAccounts") shouldBe false
+                }
             }
     }
 

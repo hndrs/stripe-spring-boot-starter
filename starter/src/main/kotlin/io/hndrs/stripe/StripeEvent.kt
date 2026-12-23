@@ -1,5 +1,6 @@
 package io.hndrs.stripe
 
+import com.stripe.StripeClient
 import com.stripe.model.Event
 import com.stripe.model.StripeObject
 import kotlinx.coroutines.Dispatchers
@@ -53,10 +54,12 @@ private fun handlerFor(
 ): StripeHandler<*> {
     val suspending = KotlinDetector.isSuspendingFunction(method)
     val parameters = method.parameterTypes.toList().dropLast(if (suspending) 1 else 0)
+    val extras = parameters.drop(1)
     require(Modifier.isPublic(method.modifiers) && !Modifier.isStatic(method.modifiers) &&
-        parameters.size in 1..2 && StripeObject::class.java.isAssignableFrom(parameters.first()) &&
-        (parameters.size == 1 || parameters.last() == Event::class.java)
-    ) { "@StripeEvent requires a public instance method with a Stripe model and optional Event: $method" }
+        parameters.isNotEmpty() && StripeObject::class.java.isAssignableFrom(parameters.first()) &&
+        extras.distinct().size == extras.size &&
+        extras.all { it == Event::class.java || it == StripeClient::class.java }
+    ) { "@StripeEvent requires a public instance method with a Stripe model and optional Event and StripeClient: $method" }
     val supportedReturn = when {
         suspending -> method.kotlinFunction?.returnType?.classifier == Unit::class
         else -> method.returnType == Void.TYPE || method.returnType == Mono::class.java
@@ -72,9 +75,15 @@ private fun handlerFor(
         event.value.takeUnless { it == StripeEventType.ALL }?.value
     } else requireNotNull(raw).value
     val conditionType = event?.condition ?: requireNotNull(raw).condition
-    return factory.bindHandler(eventName, type, conditionType, method) { model, event ->
+    return factory.bindHandler(eventName, type, conditionType, method) {
         val target = bean()
-        val args = if (parameters.size == 1) arrayOf(model) else arrayOf(model, event)
+        val args = Array<Any>(parameters.size) { index ->
+            when {
+                index == 0 -> data
+                parameters[index] == Event::class.java -> this.event
+                else -> stripe
+            }
+        }
         val invocable = AopUtils.selectInvocableMethod(method, target.javaClass)
         if (suspending) {
             requireNotNull(invocable.kotlinFunction).callSuspend(target, *args)
@@ -90,7 +99,7 @@ private fun <T : StripeObject> ConfigurableListableBeanFactory.bindHandler(
     type: Class<T>,
     conditionType: KClass<out StripeCondition<*>>,
     method: Method,
-    receive: suspend (T, Event) -> Unit,
+    receive: suspend StripeEventContext<T>.() -> Unit,
 ): StripeHandler<T> {
     val name = "${method.declaringClass.simpleName}.${method.name}"
     val selector = eventName?.let { eventType(it) }
