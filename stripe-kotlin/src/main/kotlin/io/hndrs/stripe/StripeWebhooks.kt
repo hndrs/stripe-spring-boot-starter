@@ -1,0 +1,65 @@
+package io.hndrs.stripe
+
+import com.google.gson.JsonParseException
+import com.stripe.StripeClient
+import com.stripe.exception.SignatureVerificationException
+import com.stripe.model.Event
+import com.stripe.model.StripeObject
+import com.stripe.net.Webhook
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Offloads a blocking Stripe Java call. Cancellation does not undo a submitted request. */
+suspend fun <T> StripeClient.await(request: StripeClient.() -> T): T =
+    withContext(Dispatchers.IO) { request(this@await) }
+
+class StripeHandler<T : StripeObject>(
+    val eventType: String,
+    private val type: Class<T>,
+    private val receive: suspend (T, Event) -> Unit,
+) {
+    init { require(eventType.isNotBlank()) }
+
+    internal suspend fun dispatch(value: StripeObject, event: Event) {
+        check(type.isInstance(value)) { "Expected ${type.name} for $eventType, received ${value.javaClass.name}" }
+        receive(type.cast(value), event)
+    }
+}
+
+inline fun <reified T : StripeObject> stripeHandler(
+    eventType: String,
+    noinline receive: suspend (T, Event) -> Unit,
+) = StripeHandler(eventType, T::class.java, receive)
+
+enum class Delivery { REJECTED, IGNORED, HANDLED }
+
+/** Stripe v1 snapshot events. A normal return acknowledges delivery. Handler failures propagate. */
+class StripeWebhooks(
+    private val signingSecret: String,
+    handlers: List<StripeHandler<*>>,
+) {
+    private val routes = handlers.groupBy { it.eventType }
+
+    init { require(signingSecret.isNotBlank()) }
+
+    suspend fun receive(payload: String, signature: String): Delivery {
+        // The SDK expects key=value pairs and parses the timestamp as a Long.
+        if (signature.split(',').any { '=' !in it }) return Delivery.REJECTED
+        val event = try {
+            Webhook.constructEvent(payload, signature, signingSecret)
+        } catch (_: SignatureVerificationException) {
+            return Delivery.REJECTED
+        } catch (_: NumberFormatException) {
+            return Delivery.REJECTED
+        } catch (_: JsonParseException) {
+            return Delivery.REJECTED
+        }
+        if (event?.type.isNullOrBlank()) return Delivery.REJECTED
+        val matching = routes[event.type] ?: return Delivery.IGNORED
+        val value = event.dataObjectDeserializer.getObject().orElseThrow {
+            IllegalStateException("Cannot decode ${event.type} with Stripe API version ${event.apiVersion}")
+        }
+        for (handler in matching) handler.dispatch(value, event)
+        return Delivery.HANDLED
+    }
+}

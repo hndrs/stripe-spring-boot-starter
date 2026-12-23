@@ -1,43 +1,38 @@
 package io.hndrs.autoconfiguration
 
-import com.stripe.Stripe
-import com.stripe.model.StripeObject
-import io.hndrs.autoconfiguration.StripeConfigurationProperties.Companion.PROPERTY_PREFIX
-import io.hndrs.stripe.StripeEventReceiver
+import com.stripe.StripeClient
 import io.hndrs.stripe.StripeEventWebhook
-import org.springframework.boot.autoconfigure.condition.ConditionalOnClass
+import io.hndrs.stripe.StripeHandler
+import io.hndrs.stripe.StripeWebhooks
+import io.hndrs.stripe.annotatedHandlers
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory
+import org.springframework.boot.autoconfigure.AutoConfiguration
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
-import org.springframework.boot.context.properties.ConfigurationProperties
-import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
-import org.springframework.context.annotation.Configuration
 
-
-@ConditionalOnWebApplication
-@EnableConfigurationProperties(StripeConfigurationProperties::class)
-@Configuration
-@ConditionalOnClass(Stripe::class)
-open class StripeWebhookAutoConfiguration(private val properties: StripeConfigurationProperties) {
-
+@AutoConfiguration
+class StripeWebhookAutoConfiguration {
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty("hndrs.stripe.api-key")
+    fun stripeClient(@Value("\${hndrs.stripe.api-key}") key: String) =
+        StripeClient(key.also { require(it.isNotBlank()) })
 
     @Bean
-    open fun stripeEventWebhook(stripeEventReceivers: List<StripeEventReceiver<*>>): StripeEventWebhook {
-        return StripeEventWebhook(
-            stripeEventReceivers as List<StripeEventReceiver<StripeObject>>,
-            properties.signingSecret
-        )
-    }
-
-}
-
-@ConfigurationProperties(PROPERTY_PREFIX)
-class StripeConfigurationProperties {
-
-    lateinit var signingSecret: String
-
-    lateinit var webhookPath: String
-
-    companion object {
-        const val PROPERTY_PREFIX = "hndrs.stripe"
+    @ConditionalOnWebApplication
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty("hndrs.stripe.signing-secret")
+    fun stripeEventWebhook(
+        @Value("\${hndrs.stripe.signing-secret}") secret: String,
+        handlers: ObjectProvider<StripeHandler<*>>,
+        factory: ConfigurableListableBeanFactory,
+    ): StripeEventWebhook {
+        val routes = handlers.orderedStream().toList() + annotatedHandlers(factory)
+        require(routes.isNotEmpty()) { "Register a StripeHandler bean or @StripeEvent method" }
+        return StripeEventWebhook(StripeWebhooks(secret, routes))
     }
 }

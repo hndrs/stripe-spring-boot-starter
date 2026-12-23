@@ -1,104 +1,87 @@
-[![Current Version](https://img.shields.io/maven-central/v/io.hndrs/hndrs_stripe-spring-boot-starter?style=for-the-badge&logo=sonar)](https://search.maven.org/search?q=io.hndrs)
-[![Coverage](https://img.shields.io/sonar/coverage/hndrs_stripe-spring-boot-starter?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge)](https://sonarcloud.io/dashboard?id=hndrs_stripe-spring-boot-starter)
-[![Supported Java Version](https://img.shields.io/badge/Supported%20Java%20Version-11%2B-informational?style=for-the-badge)]()
-[![License](https://img.shields.io/github/license/hndrs/stripe-spring-boot-starter?style=for-the-badge)]()
-[![Sponsor](https://img.shields.io/static/v1?logo=GitHub&label=Sponsor&message=%E2%9D%A4&color=ff69b4&style=for-the-badge)](https://github.com/sponsors/marvinschramm)
+# Stripe for Kotlin
 
-# stripe-spring-boot-starter
+Receive Stripe snapshot webhooks in a Kotlin/JVM application. Use the same
+suspending handlers standalone, in Spring MVC or in WebFlux.
 
-Follow the [Getting Started Guide](GETTING_STARTED_GUIDE.md) or look at the [Sample](/sample) to help setting up
-stripe-spring-boot-starter.
+This branch targets Java 17+ and is under development. The examples use the
+unreleased 2.0 API. The old `StripeEventReceiver` base class has been replaced
+by typed handlers and Spring annotations.
 
-#### Dependency
+## Standalone Kotlin
+
+Use `io.hndrs:stripe-kotlin` with the official Stripe Java SDK it brings in.
 
 ```kotlin
-implementation("io.hndrs:stripe-spring-boot-starter:1.0.0")
+import com.stripe.model.Subscription
+import io.hndrs.stripe.*
 
-//skip this if you already have the stripe dependency in your project
-implementation("com.stripe:stripe-java:<version>")
+val updated = stripeHandler<Subscription>("customer.subscription.updated") { subscription, event ->
+    // Call a suspending service here. Previous values are in event.data.previousAttributes.
+    println("Subscription ${subscription.id} changed in ${event.id}")
+}
+
+val webhooks = StripeWebhooks(
+    signingSecret = requireNotNull(System.getenv("STRIPE_WEBHOOK_SECRET")),
+    handlers = listOf(updated),
+)
+
+suspend fun receive(rawBody: String, signature: String): Int =
+    when (webhooks.receive(rawBody, signature)) {
+        Delivery.REJECTED -> 400
+        Delivery.IGNORED, Delivery.HANDLED -> 204
+    }
 ```
 
-> Gradle
+Pass the original UTF-8 request body and the `Stripe-Signature` header.
+Reject a missing header. Do not parse and reserialize the JSON before verification.
 
-#### Configuration
+## Spring Boot 4
 
-```properties
-hndrs.stripe.signing-secret=whsec_*******************
-hndrs.stripe.webhook-path=/stripe-events
-```
-
-> application.properties
-
-#### StripeEventReceiver
-
-There are 3 conditional methods that can be used to narrow the execution condition (Note: there is an
-internal ```class``` conditional that makes sure that the receiver only receives the defined generic type. You can
-override any of the following methods (by default they return true)
-
-- ```onCondition(event: Event)```
-    - *It is recommended to use this conditional to check at least the event type*
-- ```onReceive(stripeObject: Subscription)```
-    - *It is recommended to use this when your condition **only** needs values from the ```stripeObject``` for your
-      business logic
-- ```onCondition(previousAttributes: Map<String, Any?>?)```
-    - *It is recommended to use this conditional when your condition needs **only** values from
-      the ```previousAttributes```*
-- ```onCondition(previousAttributes: Map<String, Any?>?, stripeObject: Subscription)```
-    - *It is recommended to use this conditional when your condition needs a combination of the ```previousAttributes```
-      and the received ```stripeObject```*
-
-Implementing a ```StripeEventReceiver``` looks like the following:
+Add `io.hndrs:stripe-spring-boot-starter` alongside your MVC or WebFlux starter.
+Expose the handler above as a Spring bean, or annotate a method on a Spring bean.
 
 ```kotlin
 @Component
-open class ExampleReceiver : StripeEventReceiver<Subscription>(Subscription::class.java) {
-
-    override fun onCondition(event: Event): Boolean {
-        // conditional based stripe event
-        return event.type == "customer.subscription.updated"
-    }
-
-    override fun onCondition(stripeObject: Subscription): Boolean {
-        // conditional based stripe object
-        return true
-    }
-
-    override fun onCondition(previousAttributes: Map<String, Any>): Boolean {
-        // conditional based on previousAttributes
-        return true
-    }
-
-    override fun onCondition(previousAttributes: Map<String, Any>, stripeObject: Subscription): Boolean {
-        // conditional based previousAttributes and stripe object
-        return true
-    }
-
-    override fun onReceive(stripeObject: Subscription) {
-        // do something with the received object
+class Billing {
+    @StripeEvent("customer.subscription.updated")
+    suspend fun updated(subscription: Subscription, event: Event) {
+        println("Subscription ${subscription.id} changed in ${event.id}")
     }
 }
 ```
 
-> The ```StripeEventReceiver``` generic needs to be subclass of a [StripeObject](https://github.com/stripe/stripe-java/blob/master/src/main/java/com/stripe/model/StripeObject.java)
+The first parameter is the Stripe model. The second, optional parameter is
+`com.stripe.model.Event`. Methods can return Unit, Java void or Reactor Mono.
+Suspending methods must return Unit. The starter waits for completion.
 
-#### Accessing Snapshots
+```properties
+hndrs.stripe.signing-secret=${STRIPE_WEBHOOK_SECRET}
+hndrs.stripe.webhook-path=/stripe-events
+```
 
-To access [snapshot builds](https://github.com/hndrs/stripe-spring-boot-starter/packages) add the following to your
-gradle script
+The endpoint is enabled by the signing secret. An outbound API key is optional.
+See the [local setup guide](GETTING_STARTED_GUIDE.md) and [sample](sample).
+
+## Outbound calls
+
+Use a StripeClient directly, or configure `hndrs.stripe.api-key` to have Spring
+provide one. The `io.hndrs.stripe.await` extension runs blocking SDK calls on
+`Dispatchers.IO`. It still uses a thread during the request.
 
 ```kotlin
-maven {
-    url = uri("https://maven.pkg.github.com/hndrs/stripe-spring-boot-starter")
-    credentials {
-        username = "<GITHUB_USERNAME>"
-        password = "<PERSONAL_ACCESS_TOKEN"
-    }
-}
-
-dependencies {
-    implementation(group = "io.hndrs", name = "stripe-spring-boot-starter", version = "1.0.0-SNAPSHOT")
-}
-
+suspend fun customer(client: StripeClient, id: String) =
+    client.await { v1().customers().retrieve(id) }
 ```
 
-> Your personal access token needs the read:packages scope (Download packages from GitHub Package Registry)
+## Delivery guarantees
+
+- This version handles Stripe v1 snapshot events. Configure a webhook API
+  version compatible with the bundled SDK. A matching event that cannot be
+  safely decoded fails processing.
+- Verified events without a handler receive 204. Matching handlers run
+  sequentially. An exception stops dispatch and normally produces HTTP 500.
+- Keep handlers short. Stripe can deliver an event more than once, including
+  after a later handler fails. Make each side effect idempotent. For slow work,
+  persist a job before returning. There is no built-in queue or deduplication.
+
+See [Stripe's webhook guidance](https://docs.stripe.com/webhooks) for retry and ordering behaviour.
