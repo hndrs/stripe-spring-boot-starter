@@ -57,6 +57,39 @@ annotation, replace `@StripeEvent("customer.subscription.updated")` with
 `@StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)` or use
 `@StripeEventName` to keep the string.
 
+## Business conditions
+
+A `StripeCondition<T>` can inspect the verified event, the current Stripe model
+and the previous attributes. `previous` is empty when Stripe omits the field.
+Use `containsKey` to distinguish a missing attribute from a previous null value.
+
+```kotlin
+val trialConverted = StripeCondition<Subscription> {
+    it.previous["status"] == "trialing" && it.data.status == "active"
+}
+val internal = StripeCondition<Subscription> { it.data.metadata?.get("internal") == "true" }
+
+class WelcomeCustomer(customers: CustomerRepository) : StripeCondition<Subscription> by (
+    trialConverted and !internal and StripeCondition { customers.existsByStripeId(it.data.customer) }
+)
+
+val welcome = stripeHandler<Subscription>(
+    StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED,
+    condition = WelcomeCustomer(customers),
+) { subscription, _ ->
+    onboarding.welcome(subscription.customer)
+}
+```
+
+Compose predicates in Kotlin with `and`, `or` and `!`. Both binary operators
+short-circuit from left to right. Use parentheses when mixing them. In this
+example the repository lookup can suspend and runs only for converted,
+external customers.
+
+A false result skips only that handler. If every handler skips, the result is
+`Delivery.IGNORED`. Exceptions propagate like handler failures. Conditions
+run locally and do not change the event names subscribed to in Stripe.
+
 ## Spring Boot 4
 
 Alongside your MVC or WebFlux starter, declare both dependencies.
@@ -85,6 +118,21 @@ class Billing {
     suspend fun updated(subscription: Subscription, event: Event) {
         println("Subscription ${subscription.id} changed in ${event.id}")
     }
+}
+```
+
+Both `@StripeEvent` and `@StripeEventName` accept one optional condition class.
+Register the composed condition as a Spring bean, for example with
+`@Bean fun welcomeCustomer(customers: CustomerRepository) = WelcomeCustomer(customers)`.
+Spring resolves the bean and checks its model type at startup.
+
+```kotlin
+@StripeEvent(
+    StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED,
+    condition = WelcomeCustomer::class,
+)
+suspend fun onConversion(subscription: Subscription) {
+    onboarding.welcome(subscription.customer)
 }
 ```
 

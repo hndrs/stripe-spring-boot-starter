@@ -19,10 +19,38 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
 class WebhookHttpTest : FunSpec() {
+    class Customers {
+        suspend fun exists(id: String): Boolean {
+            delay(1)
+            return id == "cus_test"
+        }
+    }
+
+    class KnownCustomer(customers: Customers) : StripeCondition<Customer> by
+        (StripeCondition<Customer> { it.data.id.isNotBlank() } and
+            StripeCondition { customers.exists(it.data.id) })
+
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     class App {
         val calls = AtomicInteger()
+        val updates = AtomicInteger()
+
+        @Bean
+        fun customers() = Customers()
+
+        @Bean
+        fun knownCustomer(customers: Customers) = KnownCustomer(customers)
+
+        @StripeEvent(StripeEventType.CUSTOMER__UPDATED, condition = KnownCustomer::class)
+        fun update(customer: Customer) {
+            updates.incrementAndGet()
+        }
+
+        @StripeEventName("customer.updated", condition = KnownCustomer::class)
+        suspend fun audit(customer: Customer) {
+            updates.incrementAndGet()
+        }
 
         @StripeEvent(StripeEventType.CUSTOMER__CREATED)
         suspend fun suspended(customer: Customer, event: com.stripe.model.Event) {
@@ -90,6 +118,10 @@ class WebhookHttpTest : FunSpec() {
                     endpoint.post("cus_test") shouldBe 204
                     context.getBean(App::class.java).calls.get() shouldBe 4
                     endpoint.post("cus_failure") shouldBe 500
+                    endpoint.post("cus_unknown", eventType = "customer.updated") shouldBe 204
+                    context.getBean(App::class.java).updates.get() shouldBe 0
+                    endpoint.post("cus_test", eventType = "customer.updated") shouldBe 204
+                    context.getBean(App::class.java).updates.get() shouldBe 2
                 }
             }
     }
@@ -98,8 +130,8 @@ class WebhookHttpTest : FunSpec() {
         private val url = URI("http://localhost:$port$path")
         private val client = HttpClient.newHttpClient()
 
-        fun post(id: String, secret: String = "whsec_test"): Int {
-            val body = """{"object":"event","type":"customer.created","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id"}}}"""
+        fun post(id: String, secret: String = "whsec_test", eventType: String = "customer.created"): Int {
+            val body = """{"object":"event","type":"$eventType","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id"}}}"""
             val request = HttpRequest.newBuilder(url)
                 .header("Stripe-Signature", Webhook.Signature.generateSignatureHeader(body, secret))
                 .header("Content-Type", "application/json")

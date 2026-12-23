@@ -19,15 +19,22 @@ suspend fun <T> StripeClient.await(request: StripeClient.() -> T): T =
 class StripeHandler<T : StripeObject>(
     val eventType: String,
     private val type: Class<T>,
+    private val condition: StripeCondition<in T>?,
     private val receive: suspend (T, Event) -> Unit,
 ) {
+    constructor(eventType: String, type: Class<T>, receive: suspend (T, Event) -> Unit) :
+        this(eventType, type, null, receive)
+
     init {
         require(eventType.isNotBlank() && eventType != "*") { "Specify a concrete Stripe event name" }
     }
 
-    internal suspend fun dispatch(value: StripeObject, event: Event) {
+    internal suspend fun dispatch(value: StripeObject, event: Event): Boolean {
         check(type.isInstance(value)) { "Expected ${type.name} for $eventType, received ${value.javaClass.name}" }
-        receive(type.cast(value), event)
+        val model = type.cast(value)
+        if (condition != null && !condition.matches(StripeEventContext(event, model))) return false
+        receive(model, event)
+        return true
     }
 }
 
@@ -40,6 +47,18 @@ inline fun <reified T : StripeObject> stripeHandler(
     eventType: String,
     noinline receive: suspend (T, Event) -> Unit,
 ) = StripeHandler(eventType, T::class.java, receive)
+
+inline fun <reified T : StripeObject> stripeHandler(
+    eventType: StripeEventType,
+    condition: StripeCondition<in T>,
+    noinline receive: suspend (T, Event) -> Unit,
+) = stripeHandler<T>(eventType.value, condition, receive)
+
+inline fun <reified T : StripeObject> stripeHandler(
+    eventType: String,
+    condition: StripeCondition<in T>,
+    noinline receive: suspend (T, Event) -> Unit,
+) = StripeHandler(eventType, T::class.java, condition, receive)
 
 enum class Delivery { REJECTED, IGNORED, HANDLED }
 
@@ -71,7 +90,10 @@ class StripeWebhooks(
         val value = event.dataObjectDeserializer.getObject().orElseThrow {
             IllegalStateException("Cannot decode ${event.type} with Stripe API version ${event.apiVersion}")
         }
-        for (handler in matching) handler.dispatch(value, event)
-        return Delivery.HANDLED
+        var result = Delivery.IGNORED
+        for (handler in matching) {
+            if (handler.dispatch(value, event)) result = Delivery.HANDLED
+        }
+        return result
     }
 }

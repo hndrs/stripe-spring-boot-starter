@@ -2,12 +2,14 @@ package io.hndrs.stripe
 
 import com.stripe.StripeClient
 import com.stripe.model.Customer
+import com.stripe.model.Invoice
 import io.hndrs.autoconfiguration.StripeWebhookAutoConfiguration
 import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.should
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.beTheSameInstanceAs
+import org.springframework.beans.factory.NoSuchBeanDefinitionException
 import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.FilteredClassLoader
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner
@@ -76,6 +78,22 @@ class ConfigurationTest : FunSpec({
             }
     }
 
+    test("a missing condition bean fails startup instead of running the handler unconditionally") {
+        runner.withUserConfiguration(MissingConditionListener::class.java)
+            .withPropertyValues("hndrs.stripe.signing-secret=whsec_test").run { context ->
+                val failure = generateSequence(context.startupFailure) { it.cause }.last()
+                (failure is NoSuchBeanDefinitionException) shouldBe true
+            }
+    }
+
+    test("rejects a condition for an incompatible model at startup") {
+        runner.withUserConfiguration(InvalidListener::class.java)
+            .withPropertyValues("hndrs.stripe.signing-secret=whsec_test").run { context ->
+                val failure = generateSequence(context.startupFailure) { it.cause }.last()
+                failure.message.orEmpty().contains("cannot evaluate com.stripe.model.Customer") shouldBe true
+            }
+    }
+
     test("enables annotated handlers without an API key") {
         runner.withUserConfiguration(Listener::class.java)
             .withPropertyValues("hndrs.stripe.signing-secret=whsec_test").run { context ->
@@ -86,6 +104,22 @@ class ConfigurationTest : FunSpec({
             }
     }
 }) {
+    @Configuration(proxyBeanMethods = false)
+    class MissingConditionListener {
+        @StripeEventName("invoice.paid", condition = InvoiceCondition::class)
+        fun paid(invoice: Invoice) = Unit
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    class InvalidListener {
+        @StripeEvent(StripeEventType.CUSTOMER__CREATED, condition = InvoiceCondition::class)
+        fun created(customer: Customer) = Unit
+    }
+
+    class InvoiceCondition : StripeCondition<Invoice> {
+        override suspend fun matches(context: StripeEventContext<Invoice>) = true
+    }
+
     @Configuration(proxyBeanMethods = false)
     class Listener {
         @StripeEvent(StripeEventType.CUSTOMER__CREATED)

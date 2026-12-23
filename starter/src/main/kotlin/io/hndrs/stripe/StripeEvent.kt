@@ -9,22 +9,30 @@ import org.springframework.aop.support.AopUtils
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory
 import org.springframework.core.KotlinDetector
 import org.springframework.core.MethodIntrospector
+import org.springframework.core.ResolvableType
 import org.springframework.util.ClassUtils
 import org.springframework.util.ReflectionUtils
 import reactor.core.publisher.Mono
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import kotlin.reflect.KClass
 import kotlin.reflect.full.callSuspend
 import kotlin.reflect.jvm.kotlinFunction
 
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
-annotation class StripeEvent(val value: StripeEventType)
+annotation class StripeEvent(
+    val value: StripeEventType,
+    val condition: KClass<out StripeCondition<*>> = StripeCondition::class,
+)
 
 /** For event names that are not in the installed Stripe SDK. */
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
-annotation class StripeEventName(val value: String)
+annotation class StripeEventName(
+    val value: String,
+    val condition: KClass<out StripeCondition<*>> = StripeCondition::class,
+)
 
 internal fun annotatedHandlers(factory: ConfigurableListableBeanFactory): List<StripeHandler<*>> =
     factory.getBeanNamesForType(Any::class.java, false, false).flatMap { name ->
@@ -35,10 +43,14 @@ internal fun annotatedHandlers(factory: ConfigurableListableBeanFactory): List<S
                 it.isAnnotationPresent(StripeEvent::class.java) || it.isAnnotationPresent(StripeEventName::class.java)
             },
         )
-        methods.map { method -> handlerFor(method) { factory.getBean(name) } }
+        methods.map { method -> handlerFor(method, factory) { factory.getBean(name) } }
     }
 
-private fun handlerFor(method: Method, bean: () -> Any): StripeHandler<*> {
+private fun handlerFor(
+    method: Method,
+    factory: ConfigurableListableBeanFactory,
+    bean: () -> Any,
+): StripeHandler<*> {
     val suspending = KotlinDetector.isSuspendingFunction(method)
     val parameters = method.parameterTypes.toList().dropLast(if (suspending) 1 else 0)
     require(Modifier.isPublic(method.modifiers) && !Modifier.isStatic(method.modifiers) &&
@@ -56,7 +68,8 @@ private fun handlerFor(method: Method, bean: () -> Any): StripeHandler<*> {
     val raw = method.getAnnotation(StripeEventName::class.java)
     require(event == null || raw == null) { "Use either @StripeEvent or @StripeEventName on $method" }
     val eventName = event?.value?.value ?: requireNotNull(raw).value
-    return StripeHandler(eventName, type) { model, event ->
+    val conditionType = event?.condition ?: requireNotNull(raw).condition
+    return factory.bindHandler(eventName, type, conditionType, method) { model, event ->
         val target = bean()
         val args = if (parameters.size == 1) arrayOf(model) else arrayOf(model, event)
         val invocable = AopUtils.selectInvocableMethod(method, target.javaClass)
@@ -67,4 +80,24 @@ private fun handlerFor(method: Method, bean: () -> Any): StripeHandler<*> {
             if (result is Mono<*>) result.awaitSingleOrNull()
         }
     }
+}
+
+private fun <T : StripeObject> ConfigurableListableBeanFactory.bindHandler(
+    eventName: String,
+    type: Class<T>,
+    conditionType: KClass<out StripeCondition<*>>,
+    method: Method,
+    receive: suspend (T, Event) -> Unit,
+): StripeHandler<T> {
+    if (conditionType == StripeCondition::class) return StripeHandler(eventName, type, receive)
+
+    val model = ResolvableType.forClass(conditionType.java)
+        .`as`(StripeCondition::class.java).getGeneric(0).resolve()
+    require(model != null && model.isAssignableFrom(type)) {
+        "${conditionType.qualifiedName} cannot evaluate ${type.name} for $method"
+    }
+    // The annotation erases T. The check above ensures this bean can accept the handler's model.
+    @Suppress("UNCHECKED_CAST")
+    val condition = getBean(conditionType.java) as StripeCondition<in T>
+    return StripeHandler(eventName, type, condition, receive)
 }
