@@ -69,7 +69,7 @@ class ConfigurationTest : FunSpec({
 }) {
     @Configuration(proxyBeanMethods = false)
     class Listener {
-        @StripeEvent(CustomerEvents.CREATED)
+        @StripeEvent(StripeEventType.CUSTOMER__CREATED)
         fun created(customer: Customer) = Unit
     }
 }

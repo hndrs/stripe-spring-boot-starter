@@ -23,7 +23,7 @@ dependencies {
 import com.stripe.model.Subscription
 import io.hndrs.stripe.*
 
-val updated = stripeHandler<Subscription>(SubscriptionEvents.UPDATED) { subscription, event ->
+val updated = stripeHandler<Subscription>(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED) { subscription, event ->
     // Call a suspending service here. Previous values are in event.data.previousAttributes.
     println("Subscription ${subscription.id} changed in ${event.id}")
 }
@@ -45,11 +45,17 @@ Reject a missing header. Do not parse and reserialize the JSON before verificati
 
 ## Choosing an event
 
-Use the same string constants for Kotlin handlers and Spring annotations.
-For example, `SubscriptionEvents.UPDATED` is `"customer.subscription.updated"`.
-Choose the payload model explicitly with `stripeHandler<Subscription>` or the
-annotated method parameter. Raw event names also work for events added after
-the library was built.
+Kotlin's `StripeEventType` is an alias for Stripe Java's
+`WebhookEndpointCreateParams.EnabledEvent`. Your installed SDK determines
+which events are available. Java callers can use the SDK enum directly.
+Choose a concrete event and specify its payload model in the handler.
+The endpoint wildcard `ALL` is unsupported.
+
+For a name missing from your SDK, use `stripeHandler<T>("event.name")` or
+`@StripeEventName("event.name")`. When upgrading from the earlier string
+annotation, replace `@StripeEvent("customer.subscription.updated")` with
+`@StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)` or use
+`@StripeEventName` to keep the string.
 
 ## Spring Boot 4
 
@@ -70,12 +76,12 @@ Expose the handler above as a Spring bean, or annotate a method on a Spring bean
 import com.stripe.model.Event
 import com.stripe.model.Subscription
 import io.hndrs.stripe.StripeEvent
-import io.hndrs.stripe.SubscriptionEvents
+import io.hndrs.stripe.StripeEventType
 import org.springframework.stereotype.Component
 
 @Component
 class Billing {
-    @StripeEvent(SubscriptionEvents.UPDATED)
+    @StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)
     suspend fun updated(subscription: Subscription, event: Event) {
         println("Subscription ${subscription.id} changed in ${event.id}")
     }
@@ -117,10 +123,3 @@ suspend fun customer(client: StripeClient, id: String) =
   persist a job before returning. There is no built-in queue or deduplication.
 
 See [Stripe's webhook guidance](https://docs.stripe.com/webhooks) for retry and ordering behaviour.
-
-## Updating the event catalogue
-
-Gradle generates string constants from the Stripe Java webhook event enum,
-excluding the wildcard. The build uses the SDK version in
-[the version catalogue](gradle/libs.versions.toml). Changing your application's
-SDK version does not change the constants in a published library.

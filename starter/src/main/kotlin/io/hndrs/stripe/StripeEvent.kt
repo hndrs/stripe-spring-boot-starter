@@ -19,14 +19,21 @@ import kotlin.reflect.jvm.kotlinFunction
 
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
-annotation class StripeEvent(val value: String)
+annotation class StripeEvent(val value: StripeEventType)
+
+/** For event names that are not in the installed Stripe SDK. */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class StripeEventName(val value: String)
 
 internal fun annotatedHandlers(factory: ConfigurableListableBeanFactory): List<StripeHandler<*>> =
     factory.getBeanNamesForType(Any::class.java, false, false).flatMap { name ->
         val type = factory.getType(name, false) ?: return@flatMap emptyList()
         val methods = MethodIntrospector.selectMethods(
             ClassUtils.getUserClass(type),
-            ReflectionUtils.MethodFilter { it.isAnnotationPresent(StripeEvent::class.java) },
+            ReflectionUtils.MethodFilter {
+                it.isAnnotationPresent(StripeEvent::class.java) || it.isAnnotationPresent(StripeEventName::class.java)
+            },
         )
         methods.map { method -> handlerFor(method) { factory.getBean(name) } }
     }
@@ -45,7 +52,11 @@ private fun handlerFor(method: Method, bean: () -> Any): StripeHandler<*> {
     require(supportedReturn) { "@StripeEvent must return Unit, void or Mono: $method" }
 
     val type = parameters.first().asSubclass(StripeObject::class.java)
-    return StripeHandler(method.getAnnotation(StripeEvent::class.java).value, type) { model, event ->
+    val event = method.getAnnotation(StripeEvent::class.java)
+    val raw = method.getAnnotation(StripeEventName::class.java)
+    require(event == null || raw == null) { "Use either @StripeEvent or @StripeEventName on $method" }
+    val eventName = event?.value?.value ?: requireNotNull(raw).value
+    return StripeHandler(eventName, type) { model, event ->
         val target = bean()
         val args = if (parameters.size == 1) arrayOf(model) else arrayOf(model, event)
         val invocable = AopUtils.selectInvocableMethod(method, target.javaClass)

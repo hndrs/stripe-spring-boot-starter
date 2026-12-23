@@ -24,20 +24,20 @@ class WebhookHttpTest : FunSpec() {
     class App {
         val calls = AtomicInteger()
 
-        @StripeEvent(CustomerEvents.CREATED)
+        @StripeEvent(StripeEventType.CUSTOMER__CREATED)
         suspend fun suspended(customer: Customer, event: com.stripe.model.Event) {
             delay(10)
             check(customer.id == "cus_test" && event.type == "customer.created")
             calls.incrementAndGet()
         }
 
-        @StripeEvent(CustomerEvents.CREATED)
+        @StripeEventName("customer.created")
         fun standard(customer: Customer) {
             check(customer.id == "cus_test")
             calls.incrementAndGet()
         }
 
-        @StripeEvent(CustomerEvents.CREATED)
+        @StripeEvent(StripeEventType.CUSTOMER__CREATED)
         fun reactive(customer: Customer): reactor.core.publisher.Mono<Void> =
             reactor.core.publisher.Mono.fromRunnable {
                 check(customer.id == "cus_test")
@@ -45,7 +45,7 @@ class WebhookHttpTest : FunSpec() {
             }
 
         @Bean
-        fun handler() = stripeHandler<Customer>(CustomerEvents.CREATED) { customer, _ ->
+        fun handler() = stripeHandler<Customer>(StripeEventType.CUSTOMER__CREATED) { customer, _ ->
             delay(10)
             check(customer.id == "cus_test")
             calls.incrementAndGet()

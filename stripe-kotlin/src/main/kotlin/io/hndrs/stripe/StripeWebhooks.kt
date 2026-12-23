@@ -9,6 +9,9 @@ import com.stripe.net.Webhook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Event names supplied by the application's Stripe Java SDK. */
+typealias StripeEventType = com.stripe.param.WebhookEndpointCreateParams.EnabledEvent
+
 /** Offloads a blocking Stripe Java call. Cancellation does not undo a submitted request. */
 suspend fun <T> StripeClient.await(request: StripeClient.() -> T): T =
     withContext(Dispatchers.IO) { request(this@await) }
@@ -18,13 +21,20 @@ class StripeHandler<T : StripeObject>(
     private val type: Class<T>,
     private val receive: suspend (T, Event) -> Unit,
 ) {
-    init { require(eventType.isNotBlank()) }
+    init {
+        require(eventType.isNotBlank() && eventType != "*") { "Specify a concrete Stripe event name" }
+    }
 
     internal suspend fun dispatch(value: StripeObject, event: Event) {
         check(type.isInstance(value)) { "Expected ${type.name} for $eventType, received ${value.javaClass.name}" }
         receive(type.cast(value), event)
     }
 }
+
+inline fun <reified T : StripeObject> stripeHandler(
+    eventType: StripeEventType,
+    noinline receive: suspend (T, Event) -> Unit,
+) = stripeHandler<T>(eventType.value, receive)
 
 inline fun <reified T : StripeObject> stripeHandler(
     eventType: String,

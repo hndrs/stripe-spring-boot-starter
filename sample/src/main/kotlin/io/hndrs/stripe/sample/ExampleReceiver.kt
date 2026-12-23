@@ -1,7 +1,7 @@
 package io.hndrs.stripe.sample
 
 import com.stripe.model.Subscription
-import io.hndrs.stripe.SubscriptionEvents
+import io.hndrs.stripe.StripeEventType
 import io.hndrs.stripe.stripeHandler
 import org.slf4j.LoggerFactory
 import org.springframework.context.annotation.Bean
@@ -12,7 +12,7 @@ class ExampleReceiver {
     private val log = LoggerFactory.getLogger(javaClass)
 
     @Bean
-    fun subscriptionUpdated() = stripeHandler<Subscription>(SubscriptionEvents.UPDATED) { subscription, event ->
+    fun subscriptionUpdated() = stripeHandler<Subscription>(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED) { subscription, event ->
         log.info("Subscription {} updated by event {}", subscription.id, event.id)
     }
 }
