@@ -9,13 +9,21 @@ by typed handlers and Spring annotations.
 
 ## Standalone Kotlin
 
-Use `io.hndrs:stripe-kotlin` with the official Stripe Java SDK it brings in.
+Declare the official Stripe Java SDK in your application. Both libraries leave
+the SDK version to you. The examples use the version used to build this project.
+
+```kotlin
+dependencies {
+    implementation("io.hndrs:stripe-kotlin:2.0.0-SNAPSHOT")
+    implementation("com.stripe:stripe-java:35.0.0")
+}
+```
 
 ```kotlin
 import com.stripe.model.Subscription
 import io.hndrs.stripe.*
 
-val updated = stripeHandler<Subscription>("customer.subscription.updated") { subscription, event ->
+val updated = stripeHandler<Subscription>(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED) { subscription, event ->
     // Call a suspending service here. Previous values are in event.data.previousAttributes.
     println("Subscription ${subscription.id} changed in ${event.id}")
 }
@@ -35,15 +43,45 @@ suspend fun receive(rawBody: String, signature: String): Int =
 Pass the original UTF-8 request body and the `Stripe-Signature` header.
 Reject a missing header. Do not parse and reserialize the JSON before verification.
 
+## Choosing an event
+
+Kotlin's `StripeEventType` is an alias for Stripe Java's
+`WebhookEndpointCreateParams.EnabledEvent`. Your installed SDK determines
+which events are available. Java callers can use the SDK enum directly.
+Choose a concrete event and specify its payload model in the handler.
+The endpoint wildcard `ALL` is unsupported.
+
+For a name missing from your SDK, use `stripeHandler<T>("event.name")` or
+`@StripeEventName("event.name")`. When upgrading from the earlier string
+annotation, replace `@StripeEvent("customer.subscription.updated")` with
+`@StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)` or use
+`@StripeEventName` to keep the string.
+
 ## Spring Boot 4
 
-Add `io.hndrs:stripe-spring-boot-starter` alongside your MVC or WebFlux starter.
+Alongside your MVC or WebFlux starter, declare both dependencies.
+
+```kotlin
+dependencies {
+    implementation("io.hndrs:stripe-spring-boot-starter:2.0.0-SNAPSHOT")
+    implementation("com.stripe:stripe-java:35.0.0")
+}
+```
+
+Without Stripe Java, Spring skips Stripe auto-configuration. Client configuration
+also requires an SDK with `StripeClient`.
 Expose the handler above as a Spring bean, or annotate a method on a Spring bean.
 
 ```kotlin
+import com.stripe.model.Event
+import com.stripe.model.Subscription
+import io.hndrs.stripe.StripeEvent
+import io.hndrs.stripe.StripeEventType
+import org.springframework.stereotype.Component
+
 @Component
 class Billing {
-    @StripeEvent("customer.subscription.updated")
+    @StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)
     suspend fun updated(subscription: Subscription, event: Event) {
         println("Subscription ${subscription.id} changed in ${event.id}")
     }
@@ -76,7 +114,7 @@ suspend fun customer(client: StripeClient, id: String) =
 ## Delivery guarantees
 
 - This version handles Stripe v1 snapshot events. Configure a webhook API
-  version compatible with the bundled SDK. A matching event that cannot be
+  version compatible with your chosen SDK. A matching event that cannot be
   safely decoded fails processing.
 - Verified events without a handler receive 204. Matching handlers run
   sequentially. An exception stops dispatch and normally produces HTTP 500.

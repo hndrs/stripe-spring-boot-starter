@@ -1,6 +1,8 @@
 plugins { `java-library` }
 
 dependencies {
+    compileOnly(libs.stripe.java)
+    testImplementation(libs.stripe.java)
     api(project(":stripe-kotlin"))
     implementation(platform("org.springframework.boot:spring-boot-dependencies:4.2.1"))
     implementation("org.springframework.boot:spring-boot-autoconfigure")
