@@ -1,7 +1,7 @@
 # Stripe for Kotlin
 
 Call Stripe as a platform or connected account and receive Stripe snapshot
-webhooks. Use either feature independently in Kotlin/JVM or Spring Boot.
+webhooks. Use either feature independently in standalone Kotlin/JVM, Ktor or Spring Boot.
 
 This branch targets Java 17+ and is under development. The examples use the
 unreleased 2.0 API. The old `StripeEventReceiver` base class has been replaced
@@ -9,7 +9,7 @@ by typed handlers and Spring annotations.
 
 ## Standalone Kotlin
 
-Declare the official Stripe Java SDK in your application. Both libraries leave
+Declare the official Stripe Java SDK in your application. All modules leave
 the SDK version to you. The examples use the version used to build this project.
 
 ```kotlin
@@ -251,6 +251,93 @@ Use `rule.expression.render()` to inspect a tree without executing it.
 For tests, `val report = rule.evaluate(context)` runs the expression once.
 Inspect `report.matched`, `report.status`, `report.children` or `report.render()`.
 Evaluating a rule explicitly is a separate invocation from dispatch.
+
+## Ktor 3
+
+Add the adapter and the Stripe SDK to your Ktor server application.
+
+```kotlin
+dependencies {
+    implementation("io.hndrs:stripe-ktor:2.0.0-SNAPSHOT")
+    implementation("com.stripe:stripe-java:35.0.0")
+}
+```
+
+The plugin reads the same `hndrs.stripe` keys as the Spring starter through
+Ktor's application configuration. For example, in `application.conf`:
+
+```hocon
+hndrs.stripe {
+    api-key = ${?STRIPE_API_KEY}
+    signing-secret = ${STRIPE_WEBHOOK_SECRET}
+    webhook-path = "/stripe-events"
+    webhook.registration.mode = "DISABLED"
+    webhook.endpoint-id = ${?STRIPE_WEBHOOK_ENDPOINT_ID}
+}
+```
+
+Install the plugin, then mount the POST route explicitly. This example serves
+`/integrations/stripe-events`. Use `routing { stripeWebhook() }` to serve the
+configured path at the root.
+
+```kotlin
+import com.stripe.model.Subscription
+import io.hndrs.stripe.*
+import io.hndrs.stripe.ktor.*
+import io.ktor.server.application.*
+import io.ktor.server.routing.*
+
+fun Application.module() {
+    install(StripeIntegration) {
+        webhooks {
+            on<Subscription>(trialBecameActive()) {
+                log.info("Trial became active for subscription ${data.id}")
+            }
+        }
+    }
+
+    routing {
+        route("/integrations") {
+            stripeWebhook()
+        }
+    }
+}
+```
+
+- **Webhook only** — configure the signing secret. The default path is
+  `/stripe-events`. Invalid or missing signatures return 400, handled and
+  ignored events return 204, and handler failures propagate to Ktor.
+- **Outbound only** — configure just the API key, omit the signing secret
+  setting and use `install(StripeIntegration)` without mounting a route.
+  Access `application.stripeAccounts` from services wired by the application.
+- **Both** — put `client { ... }` and `webhooks { ... }` inside the same
+  `install(StripeIntegration)` block. Webhook handlers share the SDK settings
+  and use the account from the signed event. Kotlin settings such as
+  `webhookPath = "/hooks"` override the file values.
+
+The optional `client` block configures outbound calls. For example, if your
+application identifies organisations by `OrganisationId`, register a lookup
+that returns the corresponding Stripe `AccountId`.
+
+```kotlin
+install(StripeIntegration) {
+    client {
+        configure { setMaxNetworkRetries(3) }
+        accountResolver<OrganisationId> { id ->
+            organisations.requireStripeAccountId(id)
+        }
+    }
+}
+```
+
+You can then call `stripeAccounts.withAccount(organisationId) { v1().balance().retrieve() }`.
+When you already have a Stripe `AccountId`, pass it directly and omit the resolver.
+
+Installing the plugin alone exposes no route and makes no registration call.
+With `ADDITIVE`, the first route mount synchronously updates the configured
+existing Stripe endpoint during startup. This requires an API key and endpoint
+ID when handlers are registered. Multiple mounts share that update. Configure
+the public URL in Stripe separately, including any routing prefix.
 
 ## Spring Boot 4
 
