@@ -1,2 +1,7 @@
 [libraries]
 stripe-java = "com.stripe:stripe-java:35.0.0"
+ktor-server-core = { module = "io.ktor:ktor-server-core-jvm", version.ref = "ktor" }
+ktor-server-test-host = { module = "io.ktor:ktor-server-test-host-jvm", version.ref = "ktor" }
+
+[versions]
+ktor = "3.6.3"

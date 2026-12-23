@@ -55,7 +55,7 @@ subprojects {
                 pom {
                     val homepage = "https://github.com/hndrs/stripe-spring-boot-starter"
                     name.set(moduleName)
-                    description.set("Typed Stripe webhooks for Kotlin and Spring Boot")
+                    description.set("Stripe integration for Kotlin, Ktor and Spring Boot")
                     url.set(homepage)
                     licenses { license { name.set("MIT License"); url.set("$homepage/blob/main/LICENSE") } }
                     developers { developer { id.set("marvinschramm"); name.set("Marvin Schramm") } }
