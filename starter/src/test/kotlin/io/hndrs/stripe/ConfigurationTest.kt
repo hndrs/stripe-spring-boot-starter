@@ -9,12 +9,36 @@ import io.kotest.matchers.should
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.beTheSameInstanceAs
 import org.springframework.boot.autoconfigure.AutoConfigurations
+import org.springframework.boot.test.context.FilteredClassLoader
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner
 import org.springframework.context.annotation.Configuration
 
 class ConfigurationTest : FunSpec({
     val runner = WebApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(StripeWebhookAutoConfiguration::class.java))
+
+    test("backs off when the application omits Stripe Java") {
+        runner.withClassLoader(FilteredClassLoader("com.stripe"))
+            .withPropertyValues("hndrs.stripe.api-key=sk_test_example", "hndrs.stripe.signing-secret=whsec_test")
+            .run { context ->
+                assertSoftly {
+                    context.containsBean("stripeClient") shouldBe false
+                    context.containsBean("stripeEventWebhook") shouldBe false
+                }
+            }
+    }
+
+    test("webhooks work without the optional StripeClient class") {
+        runner.withClassLoader(FilteredClassLoader(StripeClient::class.java))
+            .withUserConfiguration(Listener::class.java)
+            .withPropertyValues("hndrs.stripe.api-key=sk_test_example", "hndrs.stripe.signing-secret=whsec_test")
+            .run { context ->
+                assertSoftly {
+                    context.containsBean("stripeClient") shouldBe false
+                    context.containsBean("stripeEventWebhook") shouldBe true
+                }
+            }
+    }
 
     test("creates a client without enabling webhooks") {
         runner.withPropertyValues("hndrs.stripe.api-key=sk_test_example").run { context ->
@@ -45,7 +69,7 @@ class ConfigurationTest : FunSpec({
 }) {
     @Configuration(proxyBeanMethods = false)
     class Listener {
-        @StripeEvent("customer.created")
+        @StripeEvent(CustomerEvents.CREATED)
         fun created(customer: Customer) = Unit
     }
 }

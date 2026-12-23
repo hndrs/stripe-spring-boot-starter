@@ -1,0 +1,2 @@
+[libraries]
+stripe-java = "com.stripe:stripe-java:35.0.0"

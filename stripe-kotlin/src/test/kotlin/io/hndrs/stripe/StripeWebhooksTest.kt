@@ -3,6 +3,7 @@ package io.hndrs.stripe
 import com.stripe.Stripe
 import com.stripe.model.Customer
 import com.stripe.model.Invoice
+import com.stripe.model.Subscription
 import com.stripe.net.Webhook
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.fail
@@ -18,12 +19,36 @@ class StripeWebhooksTest : FunSpec({
     val body = """{"object":"event","type":"customer.created","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"cus_test"}}}"""
     fun signature(payload: String) = Webhook.Signature.generateSignatureHeader(payload, secret)
 
+    test("delivers a signed snapshot to an explicitly typed handler") {
+        val payload = body.replace("customer.created", "customer.subscription.updated")
+            .replace("\"customer\"", "\"subscription\"").replace("cus_test", "sub_test")
+        var received: Subscription? = null
+        val handler = stripeHandler<Subscription>(SubscriptionEvents.UPDATED) { subscription, _ -> received = subscription }
+        val hooks = StripeWebhooks(secret, listOf(handler))
+        val result = hooks.receive(payload, signature(payload))
+        assertSoftly {
+            result shouldBe Delivery.HANDLED
+            received?.id shouldBe "sub_test"
+            handler.eventType shouldBe SubscriptionEvents.UPDATED
+        }
+    }
+
+    test("generates event name constants for nested and polymorphic resources") {
+        assertSoftly {
+            CheckoutSessionEvents.COMPLETED shouldBe "checkout.session.completed"
+            InvoiceEvents.PAID shouldBe "invoice.paid"
+            PaymentIntentEvents.SUCCEEDED shouldBe "payment_intent.succeeded"
+            CustomerSourceEvents.CREATED shouldBe "customer.source.created"
+            AccountExternalAccountEvents.UPDATED shouldBe "account.external_account.updated"
+        }
+    }
+
     test("awaits matching handlers in registration order") {
         val calls = mutableListOf<String>()
         val hooks = StripeWebhooks(secret, listOf(
-            stripeHandler<Customer>("customer.created") { customer, _ -> delay(10); calls.add(customer.id) },
+            stripeHandler<Customer>(CustomerEvents.CREATED) { customer, _ -> delay(10); calls.add(customer.id) },
             stripeHandler<Customer>("customer.created") { _, event -> calls.add(event.type) },
-            stripeHandler<Invoice>("invoice.paid") { _, _ -> fail("Unexpected invoice handler") },
+            stripeHandler<Invoice>(InvoiceEvents.PAID) { _, _ -> fail("Unexpected invoice handler") },
         ))
         assertSoftly {
             hooks.receive(body, signature(body)) shouldBe Delivery.HANDLED
