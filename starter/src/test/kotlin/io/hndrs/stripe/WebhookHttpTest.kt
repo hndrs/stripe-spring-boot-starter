@@ -27,8 +27,9 @@ class WebhookHttpTest : FunSpec() {
     }
 
     class KnownCustomer(customers: Customers) : StripeCondition<Customer> by
-        (StripeCondition<Customer> { it.data.id.isNotBlank() } and
-            StripeCondition { customers.exists(it.data.id) })
+        (eventType(StripeEventType.CUSTOMER__UPDATED) and
+            condition<Customer>("HasId") { data.id.isNotBlank() } and
+            condition<Customer>("CustomerExists") { customers.exists(data.id) })
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
@@ -42,7 +43,7 @@ class WebhookHttpTest : FunSpec() {
         @Bean
         fun knownCustomer(customers: Customers) = KnownCustomer(customers)
 
-        @StripeEvent(StripeEventType.CUSTOMER__UPDATED, condition = KnownCustomer::class)
+        @StripeEvent(condition = KnownCustomer::class)
         fun update(customer: Customer) {
             updates.incrementAndGet()
         }

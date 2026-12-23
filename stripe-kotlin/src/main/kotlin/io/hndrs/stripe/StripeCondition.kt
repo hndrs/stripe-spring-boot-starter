@@ -7,15 +7,74 @@ class StripeEventContext<out T : StripeObject>(val event: Event, val data: T) {
     val previous: Map<String, Any?> = event.data.previousAttributes.orEmpty()
 }
 
-/** A suspending predicate evaluated after signature verification and model validation. */
-fun interface StripeCondition<T : StripeObject> {
+/** Over-approximation of the event names that can satisfy a condition. */
+sealed interface EventScope {
+    data object Unbounded : EventScope
+    data class Restricted(val events: Set<String>) : EventScope
+}
+
+fun interface StripeCondition<in T : StripeObject> {
     suspend fun matches(context: StripeEventContext<T>): Boolean
 
-    infix fun and(other: StripeCondition<T>): StripeCondition<T> =
-        StripeCondition { matches(it) && other.matches(it) }
+    // A delegated condition forwards this property, preserving the underlying tree.
+    val expression: ConditionExpression<T>
+        get() {
+            val label = javaClass.simpleName.takeUnless { javaClass.isSynthetic || it.isBlank() } ?: "Predicate"
+            return condition(label) { matches(this) }
+        }
 
-    infix fun or(other: StripeCondition<T>): StripeCondition<T> =
-        StripeCondition { matches(it) || other.matches(it) }
+    val scope: EventScope get() = expression.scope
+}
 
-    operator fun not(): StripeCondition<T> = StripeCondition { !matches(it) }
+fun <T : StripeObject> condition(
+    name: String,
+    predicate: suspend StripeEventContext<T>.() -> Boolean,
+): ConditionExpression<T> = ConditionExpression(name, EventScope.Unbounded) { context, _ -> context.predicate() }
+
+fun eventType(type: StripeEventType) = eventType(type.value)
+
+fun eventType(name: String): ConditionExpression<StripeObject> {
+    require(name.isNotBlank() && name != "*") { "Specify a concrete Stripe event name" }
+    return ConditionExpression("EventType($name)", EventScope.Restricted(setOf(name))) { context, _ ->
+        context.event.type == name
+    }
+}
+
+infix fun StripeEventType.or(other: StripeEventType) = eventType(this) or eventType(other)
+infix fun <T : StripeObject> StripeCondition<T>.or(other: StripeEventType) = this or eventType(other)
+infix fun <T : StripeObject> StripeEventType.and(other: StripeCondition<T>) = eventType(this) and other
+
+infix fun <T : StripeObject> StripeCondition<T>.and(other: StripeCondition<T>): ConditionExpression<T> {
+    val left = expression
+    val right = other.expression
+    val a = left.scope
+    val b = right.scope
+    val scope = when {
+        a is EventScope.Restricted && b is EventScope.Restricted -> EventScope.Restricted(a.events intersect b.events)
+        a is EventScope.Restricted -> a
+        else -> b
+    }
+    return ConditionExpression("AND", scope, listOf(left, right)) { context, trace ->
+        left.run(context, trace?.children?.get(0)) && right.run(context, trace?.children?.get(1))
+    }
+}
+
+infix fun <T : StripeObject> StripeCondition<T>.or(other: StripeCondition<T>): ConditionExpression<T> {
+    val left = expression
+    val right = other.expression
+    val a = left.scope
+    val b = right.scope
+    val scope = if (a is EventScope.Restricted && b is EventScope.Restricted) {
+        EventScope.Restricted(a.events + b.events)
+    } else EventScope.Unbounded
+    return ConditionExpression("OR", scope, listOf(left, right)) { context, trace ->
+        left.run(context, trace?.children?.get(0)) || right.run(context, trace?.children?.get(1))
+    }
+}
+
+operator fun <T : StripeObject> StripeCondition<T>.not(): ConditionExpression<T> {
+    val operand = expression
+    return ConditionExpression("NOT", EventScope.Unbounded, listOf(operand)) { context, trace ->
+        !operand.run(context, trace?.children?.first())
+    }
 }

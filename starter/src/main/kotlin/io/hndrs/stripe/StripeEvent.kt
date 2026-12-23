@@ -22,7 +22,7 @@ import kotlin.reflect.jvm.kotlinFunction
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
 annotation class StripeEvent(
-    val value: StripeEventType,
+    val value: StripeEventType = StripeEventType.ALL,
     val condition: KClass<out StripeCondition<*>> = StripeCondition::class,
 )
 
@@ -67,7 +67,10 @@ private fun handlerFor(
     val event = method.getAnnotation(StripeEvent::class.java)
     val raw = method.getAnnotation(StripeEventName::class.java)
     require(event == null || raw == null) { "Use either @StripeEvent or @StripeEventName on $method" }
-    val eventName = event?.value?.value ?: requireNotNull(raw).value
+    // ALL is the annotation default. The core still requires a bounded expression.
+    val eventName = if (event != null) {
+        event.value.takeUnless { it == StripeEventType.ALL }?.value
+    } else requireNotNull(raw).value
     val conditionType = event?.condition ?: requireNotNull(raw).condition
     return factory.bindHandler(eventName, type, conditionType, method) { model, event ->
         val target = bean()
@@ -83,13 +86,17 @@ private fun handlerFor(
 }
 
 private fun <T : StripeObject> ConfigurableListableBeanFactory.bindHandler(
-    eventName: String,
+    eventName: String?,
     type: Class<T>,
     conditionType: KClass<out StripeCondition<*>>,
     method: Method,
     receive: suspend (T, Event) -> Unit,
 ): StripeHandler<T> {
-    if (conditionType == StripeCondition::class) return StripeHandler(eventName, type, receive)
+    val name = "${method.declaringClass.simpleName}.${method.name}"
+    val selector = eventName?.let { eventType(it) }
+    if (conditionType == StripeCondition::class) {
+        return StripeHandler(type, requireNotNull(selector) { "Specify an event or bounded condition on $name" }, name, receive)
+    }
 
     val model = ResolvableType.forClass(conditionType.java)
         .`as`(StripeCondition::class.java).getGeneric(0).resolve()
@@ -98,6 +105,6 @@ private fun <T : StripeObject> ConfigurableListableBeanFactory.bindHandler(
     }
     // The annotation erases T. The check above ensures this bean can accept the handler's model.
     @Suppress("UNCHECKED_CAST")
-    val condition = getBean(conditionType.java) as StripeCondition<in T>
-    return StripeHandler(eventName, type, condition, receive)
+    val condition = getBean(conditionType.java) as StripeCondition<T>
+    return StripeHandler(type, selector?.and(condition) ?: condition, name, receive)
 }
