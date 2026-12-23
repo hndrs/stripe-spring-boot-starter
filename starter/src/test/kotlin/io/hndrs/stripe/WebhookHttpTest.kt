@@ -52,7 +52,25 @@ class WebhookHttpTest : FunSpec() {
         }
     }
 
+    @Configuration(proxyBeanMethods = false)
+    @EnableAutoConfiguration
+    class WithoutHandlers
+
     init {
+        for (type in listOf(WebApplicationType.SERVLET, WebApplicationType.REACTIVE)) {
+            test("$type registers the default endpoint without handlers and still verifies signatures") {
+                SpringApplicationBuilder(WithoutHandlers::class.java).web(type)
+                    .properties("server.port=0", "hndrs.stripe.signing-secret=whsec_test")
+                    .run().use { context ->
+                        val endpoint = Endpoint(context.environment.getRequiredProperty("local.server.port"), "/stripe-events")
+                        assertSoftly {
+                            endpoint.post("cus_test", "wrong") shouldBe 400
+                            endpoint.post("cus_test") shouldBe 204
+                        }
+                    }
+            }
+        }
+
         test("MVC verifies signatures, awaits handlers and reports failures") {
             exercise(WebApplicationType.SERVLET)
         }
@@ -66,22 +84,27 @@ class WebhookHttpTest : FunSpec() {
         SpringApplicationBuilder(App::class.java).web(type)
             .properties("server.port=0", "hndrs.stripe.signing-secret=whsec_test", "hndrs.stripe.webhook-path=/hook")
             .run().use { context ->
-                val url = URI("http://localhost:${context.environment.getProperty("local.server.port")}/hook")
-                val client = HttpClient.newHttpClient()
-                fun post(id: String, secret: String = "whsec_test"): Int {
-                    val body = """{"object":"event","type":"customer.created","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id"}}}"""
-                    val request = HttpRequest.newBuilder(url)
-                        .header("Stripe-Signature", Webhook.Signature.generateSignatureHeader(body, secret))
-                        .header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString(body)).build()
-                    return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
-                }
+                val endpoint = Endpoint(context.environment.getRequiredProperty("local.server.port"), "/hook")
                 assertSoftly {
-                    post("cus_test", "wrong") shouldBe 400
-                    post("cus_test") shouldBe 204
+                    endpoint.post("cus_test", "wrong") shouldBe 400
+                    endpoint.post("cus_test") shouldBe 204
                     context.getBean(App::class.java).calls.get() shouldBe 4
-                    post("cus_failure") shouldBe 500
+                    endpoint.post("cus_failure") shouldBe 500
                 }
             }
+    }
+
+    private class Endpoint(port: String, path: String) {
+        private val url = URI("http://localhost:$port$path")
+        private val client = HttpClient.newHttpClient()
+
+        fun post(id: String, secret: String = "whsec_test"): Int {
+            val body = """{"object":"event","type":"customer.created","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id"}}}"""
+            val request = HttpRequest.newBuilder(url)
+                .header("Stripe-Signature", Webhook.Signature.generateSignatureHeader(body, secret))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build()
+            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
+        }
     }
 }
