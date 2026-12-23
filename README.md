@@ -28,10 +28,9 @@ val updated = stripeHandler<Subscription>(StripeEventType.CUSTOMER__SUBSCRIPTION
     println("Subscription ${subscription.id} changed in ${event.id}")
 }
 
-val webhooks = StripeWebhooks(
-    signingSecret = requireNotNull(System.getenv("STRIPE_WEBHOOK_SECRET")),
-    handlers = listOf(updated),
-)
+val webhooks = stripeWebhooks(requireNotNull(System.getenv("STRIPE_WEBHOOK_SECRET"))) {
+    register(updated)
+}
 
 suspend fun receive(rawBody: String, signature: String): Int =
     when (webhooks.receive(rawBody, signature)) {
@@ -42,6 +41,41 @@ suspend fun receive(rawBody: String, signature: String): Int =
 
 Pass the original UTF-8 request body and the `Stripe-Signature` header.
 Reject a missing header. Do not parse and reserialize the JSON before verification.
+
+### Compose standalone components
+
+Use `stripeAccounts` for outbound calls and `stripeWebhooks` for event delivery.
+Each builder returns the same type as its corresponding constructor. Either
+works on its own. The webhook example above needs only a signing secret.
+
+```kotlin
+val accounts = stripeAccounts(apiKey) {
+    client { setMaxNetworkRetries(3) }
+    resolver<MerchantId> { id -> merchants.requireAccountId(id) }
+}
+
+val webhooks = stripeWebhooks(signingSecret) {
+    accounts(accounts)
+    resolver<Merchant> { accountId?.let { merchants.findByAccountId(it) } }
+
+    on<Subscription>(trialBecameActive() and connectedAccount()) {
+        onboarding.activate(resolve<Merchant>())
+    }
+
+    register(updated)
+}
+```
+
+The account builder selects an outbound resolver by the identifier's exact
+runtime class. Register one per concrete identifier type, then call
+`accounts.withAccount(merchantId) { v1().balance().retrieve() }`.
+You can also pass an existing `ConnectedAccountResolver` to `resolver(...)`.
+
+The webhook builder resolves domain objects by result type. Use `register(...)`
+for independently defined handlers or argument resolvers. Inline `on` blocks
+accept a condition, an SDK event type or a raw event name. Handlers run in
+registration order. Omit `accounts(...)` if handlers only need event data and
+application lookups.
 
 ## Choosing an event
 
@@ -491,7 +525,7 @@ val payment = stripe.withAccount(merchantId) {
 
 If several beans resolve the same identifier type, mark one as `@Primary`
 or pass the resolver explicitly. Missing or ambiguous beans fail the call.
-Use the explicit form in standalone Kotlin too.
+The explicit form also works in standalone Kotlin and bypasses registered mappings.
 
 ```kotlin
 val payment = stripe.withAccount(merchantId, resolver) {
