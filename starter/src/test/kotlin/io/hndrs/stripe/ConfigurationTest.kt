@@ -40,6 +40,25 @@ class ConfigurationTest : FunSpec({
             }
     }
 
+    test("additive mode needs no API client when there are no handlers") {
+        runner.withPropertyValues(
+            "hndrs.stripe.signing-secret=whsec_test",
+            "hndrs.stripe.webhook.registration.mode=ADDITIVE",
+        ).run { context ->
+            context.containsBean("stripeEventWebhook") shouldBe true
+        }
+    }
+
+    test("additive mode requires an explicit endpoint ID when handlers are present") {
+        runner.withUserConfiguration(Listener::class.java).withPropertyValues(
+            "hndrs.stripe.signing-secret=whsec_test",
+            "hndrs.stripe.webhook.registration.mode=ADDITIVE",
+        ).run { context ->
+            val failure = generateSequence(context.startupFailure) { it.cause }.last()
+            failure.message shouldBe "Set hndrs.stripe.webhook.endpoint-id for ADDITIVE registration"
+        }
+    }
+
     test("creates a client without enabling webhooks") {
         runner.withPropertyValues("hndrs.stripe.api-key=sk_test_example").run { context ->
             assertSoftly {

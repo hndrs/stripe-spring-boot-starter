@@ -97,8 +97,45 @@ hndrs.stripe.signing-secret=${STRIPE_WEBHOOK_SECRET}
 hndrs.stripe.webhook-path=/stripe-events
 ```
 
-The endpoint is enabled by the signing secret. An outbound API key is optional.
+With Stripe Java on the classpath, setting the signing secret registers
+`POST /stripe-events` in MVC or WebFlux. Override the path with
+`hndrs.stripe.webhook-path`. No outbound API key or handler is required.
+
+The endpoint verifies signatures even when no handlers are registered.
+It returns 400 for invalid signatures and 204 for verified, unhandled events.
+Stripe considers those events delivered, so register your handlers before
+directing live traffic to the endpoint.
+
+This registers a route in your application. Configure its public URL separately
+in Stripe or forward events with the Stripe CLI.
 See the [local setup guide](GETTING_STARTED_GUIDE.md) and [sample](sample).
+
+## Adding subscriptions to an existing endpoint
+
+Provision the endpoint in Stripe and supply its signing secret to the application.
+Remote updates are disabled by default. To add subscriptions at Spring startup,
+configure the existing endpoint ID and a Stripe client with read and update access.
+
+```properties
+hndrs.stripe.signing-secret=${STRIPE_WEBHOOK_SECRET}
+hndrs.stripe.api-key=${STRIPE_API_KEY}
+hndrs.stripe.webhook.endpoint-id=${STRIPE_WEBHOOK_ENDPOINT_ID}
+hndrs.stripe.webhook.registration.mode=ADDITIVE
+```
+
+Standalone Kotlin applications can call the same operation from a coroutine.
+
+```kotlin
+client.addWebhookEvents(endpointId, webhooks)
+```
+
+The operation reads the subscriptions for that ID and adds missing names from
+`webhooks.eventTypes`. Empty handler lists make no API calls. Unchanged lists
+and wildcard subscriptions need no update. A missing endpoint or API failure
+propagates to the caller and fails Spring startup when enabled.
+
+Stripe replaces the subscription list on update. Use a single writer per
+endpoint to avoid overwriting concurrent changes.
 
 ## Outbound calls
 
@@ -123,3 +160,9 @@ suspend fun customer(client: StripeClient, id: String) =
   persist a job before returning. There is no built-in queue or deduplication.
 
 See [Stripe's webhook guidance](https://docs.stripe.com/webhooks) for retry and ordering behaviour.
+
+## Roadmap
+
+- [ ] Explore optional webhook endpoint provisioning (`CREATE`) once the design
+  covers ownership, secure storage of the initial signing secret, recovery after
+  a failed deployment and coordination between application instances.

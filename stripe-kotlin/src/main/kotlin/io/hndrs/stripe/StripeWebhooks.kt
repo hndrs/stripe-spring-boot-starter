@@ -50,6 +50,8 @@ class StripeWebhooks(
 ) {
     private val routes = handlers.groupBy { it.eventType }
 
+    val eventTypes: Set<String> get() = routes.keys.toSet()
+
     init { require(signingSecret.isNotBlank()) }
 
     suspend fun receive(payload: String, signature: String): Delivery {

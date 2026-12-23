@@ -5,8 +5,9 @@ import com.stripe.StripeClient
 import io.hndrs.stripe.StripeEventWebhook
 import io.hndrs.stripe.StripeHandler
 import io.hndrs.stripe.StripeWebhooks
+import io.hndrs.stripe.addWebhookEvents
 import io.hndrs.stripe.annotatedHandlers
-import org.springframework.beans.factory.ObjectProvider
+import kotlinx.coroutines.runBlocking
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory
 import org.springframework.boot.autoconfigure.AutoConfiguration
@@ -30,17 +31,26 @@ class StripeWebhookAutoConfiguration {
             StripeClient(key.also { require(it.isNotBlank()) })
     }
 
+    enum class RegistrationMode { DISABLED, ADDITIVE }
+
     @Bean
     @ConditionalOnWebApplication
     @ConditionalOnMissingBean
     @ConditionalOnProperty("hndrs.stripe.signing-secret")
     fun stripeEventWebhook(
         @Value("\${hndrs.stripe.signing-secret}") secret: String,
-        handlers: ObjectProvider<StripeHandler<*>>,
+        @Value("\${hndrs.stripe.webhook.registration.mode:DISABLED}") mode: RegistrationMode,
+        @Value("\${hndrs.stripe.webhook.endpoint-id:}") endpointId: String,
+        handlers: List<StripeHandler<*>>,
         factory: ConfigurableListableBeanFactory,
     ): StripeEventWebhook {
-        val routes = handlers.orderedStream().toList() + annotatedHandlers(factory)
-        require(routes.isNotEmpty()) { "Register a StripeHandler bean or @StripeEvent method" }
-        return StripeEventWebhook(StripeWebhooks(secret, routes))
+        val routes = handlers + annotatedHandlers(factory)
+        val webhooks = StripeWebhooks(secret, routes)
+        if (mode == RegistrationMode.ADDITIVE && routes.isNotEmpty()) {
+            require(endpointId.isNotBlank()) { "Set hndrs.stripe.webhook.endpoint-id for ADDITIVE registration" }
+            val client = factory.getBean(StripeClient::class.java)
+            runBlocking { client.addWebhookEvents(endpointId, webhooks) }
+        }
+        return StripeEventWebhook(webhooks)
     }
 }
