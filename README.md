@@ -66,12 +66,10 @@ Use `containsKey` to distinguish a missing attribute from a previous null value.
 ```kotlin
 import io.hndrs.stripe.*
 
-val trialConverted = transitioned(Subscription::getStatus, from = "trialing", to = "active")
 val internal = hasMetadata("internal", "true")
 
 class WelcomeCustomer(customers: CustomerRepository) : StripeCondition<Subscription> by (
-    StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED and
-        trialConverted and !internal and
+    trialBecameActive() and !internal and
         condition<Subscription>("CustomerExists") { customers.existsByStripeId(data.customer) }
 )
 
@@ -85,8 +83,57 @@ val welcome = stripeHandler<Subscription>(
 
 Compose predicates in Kotlin with `and`, `or` and `!`. Both binary operators
 short-circuit from left to right. Use parentheses when mixing them. In this
-example the repository lookup can suspend and runs only for converted,
-external customers.
+example the repository lookup can suspend and runs only for external customers
+whose subscription moved from trialing to active.
+
+### Common Stripe events
+
+These predicates include their event types. They work directly in Kotlin, in
+Spring handler beans and in composed conditions for annotated methods.
+
+```kotlin
+val notify = cancellationScheduled() and hasMetadata("tier", "enterprise") and liveMode()
+
+val handler = stripeHandler<Subscription>(notify) { subscription, _ ->
+    notifyAccountTeam(subscription.id)
+}
+```
+
+| Subscription condition | Matches |
+| --- | --- |
+| `trialStarted()` | A subscription created in trial or updated to `trialing` |
+| `trialBecameActive()` | A `trialing` → `active` update. Check payment events separately for proof of payment. |
+| `subscriptionBecameActive()`, `subscriptionBecamePastDue()`, `subscriptionBecameUnpaid()` | A status update entering the corresponding state |
+| `cancellationScheduled()`, `cancellationRevoked()` | The `cancel_at_period_end` flag switches on or off. A custom `cancel_at` change alone does not match. |
+| `paymentCollectionPaused()`, `paymentCollectionResumed()` | `pause_collection` changes between null and a configured pause. Changing pause behavior alone does not match. |
+| `subscriptionDefaultPaymentMethodChanged()` | The subscription's own default payment method changes |
+
+| Customer and billing condition | Matches |
+| --- | --- |
+| `customerEmailChanged()` | Customer update includes a previous email, even if null |
+| `customerDefaultPaymentMethodChanged()` | Change to `invoice_settings.default_payment_method` |
+| `customerDefaultSourceChanged()` | Change to the legacy `default_source` |
+| `initialSubscriptionInvoicePaid()`, `initialSubscriptionPaymentFailed()` | Invoice paid or payment attempt failed for `subscription_create` |
+| `renewalInvoicePaid()`, `renewalPaymentFailed()` | Same two events for `subscription_cycle` |
+| `subscriptionUpdateInvoicePaid()`, `subscriptionUpdatePaymentFailed()` | Same two events for `subscription_update` |
+
+A paid invoice can be marked paid outside Stripe. A failed payment attempt
+can still be retried.
+
+| Checkout, payments and Connect condition | Matches |
+| --- | --- |
+| `checkoutPaid()` | Completed or asynchronously successful Checkout session with `payment_status=paid`. Deduplicate fulfillment by session ID. |
+| `checkoutCompletedWithoutPayment()` | Completed Checkout session with `no_payment_required` |
+| `paymentReadyForCapture()` | Capturable amount update with `requires_capture` and a positive amount |
+| `cardDeclined()` | Failed PaymentIntent with error code `card_declined` |
+| `chargeFullyRefunded()`, `chargePartiallyRefunded()` | Cumulative refund state on `charge.refunded` |
+| `disputeWon()`, `disputeLost()` | Closed dispute with the corresponding outcome. Closed warnings match neither. |
+| `chargesEnabled()`, `chargesDisabled()` | A connected account's `charges_enabled` flag changes |
+| `payoutsEnabled()`, `payoutsDisabled()` | A connected account's `payouts_enabled` flag changes |
+
+For events that need no extra checks, use the [Stripe event type](https://docs.stripe.com/api/events/types)
+directly. Keep application-specific rules such as what constitutes a plan upgrade
+in your own predicates.
 
 ### Built-in conditions
 

@@ -16,7 +16,7 @@ fun changedFrom(field: String, from: Any?) = condition<StripeObject>("ChangedFro
     field in previous && equivalent(previous[field], from)
 }
 
-fun changedTo(field: String, to: Any?) = condition<StripeObject>("ChangedTo($field)") {
+fun changedTo(field: String, to: Any?) = condition<StripeObject>(changedToLabel(field, to)) {
     field in previous && currentMatches(field, to)
 }
 
@@ -49,7 +49,7 @@ fun <T : StripeObject, V> transitioned(field: KProperty1<T, V>, from: V, to: V):
     transitioned(field.name.toSnakeCase(), field, from, to)
 
 private fun <T : StripeObject, V> changedTo(key: String, read: (T) -> V, to: V) =
-    condition<T>("ChangedTo($key)") {
+    condition<T>(changedToLabel(key, to)) {
         key in previous && currentMatches(key, read, to)
     }
 
@@ -61,9 +61,14 @@ private fun <T : StripeObject, V> transitioned(key: String, read: (T) -> V, from
 private fun <T : StripeObject, V> StripeEventContext<T>.currentMatches(key: String, read: (T) -> V, to: V): Boolean =
     if (to == null) currentMatches(key, null) else equivalent(read(data), to)
 
-private fun transitionLabel(key: String, from: Any?, to: Any?) =
-    if (key == "status" && from is String && to is String) "Transitioned(status, $from → $to)"
-    else "Transitioned($key)"
+private fun changedToLabel(key: String, to: Any?) =
+    if (key == "status" && to is String) "ChangedTo(status, $to)" else "ChangedTo($key)"
+
+private fun transitionLabel(key: String, from: Any?, to: Any?) = when {
+    key == "status" && from is String && to is String -> "Transitioned(status, $from → $to)"
+    from is Boolean && to is Boolean -> "Transitioned($key, $from → $to)"
+    else -> "Transitioned($key)"
+}
 
 fun hasMetadata(key: String) = condition<StripeObject>("HasMetadata($key)") {
     (data as? MetadataStore<*>)?.metadata?.containsKey(key) == true
