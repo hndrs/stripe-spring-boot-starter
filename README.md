@@ -1,7 +1,7 @@
 # Stripe for Kotlin
 
-Receive Stripe snapshot webhooks in a Kotlin/JVM application. Use the same
-suspending handlers standalone, in Spring MVC or in WebFlux.
+Call Stripe as a platform or connected account and receive Stripe snapshot
+webhooks. Use either feature independently in Kotlin/JVM or Spring Boot.
 
 This branch targets Java 17+ and is under development. The examples use the
 unreleased 2.0 API. The old `StripeEventReceiver` base class has been replaced
@@ -262,8 +262,9 @@ suspend fun onConversion(subscription: Subscription) {
 }
 ```
 
-The first parameter is the Stripe model. The second, optional parameter is
-`com.stripe.model.Event`. Methods can return Unit, Java void or Reactor Mono.
+The first parameter is the Stripe model. You can also request one
+`com.stripe.model.Event` and one `com.stripe.StripeClient` in either order.
+Methods can return Unit, Java void or Reactor Mono.
 Suspending methods must return Unit. The starter waits for completion.
 
 ```properties
@@ -321,6 +322,126 @@ provide one. The `io.hndrs.stripe.await` extension runs blocking SDK calls on
 suspend fun customer(client: StripeClient, id: String) =
     client.await { v1().customers().retrieve(id) }
 ```
+
+## Stripe Connect
+
+Use `StripeAccounts` to make calls as a connected account or as the platform.
+In standalone Kotlin, create it once with your platform's secret key.
+In Spring Boot, set `hndrs.stripe.api-key` and inject `StripeAccounts`.
+No webhook endpoint or signing secret is required.
+
+```kotlin
+import io.hndrs.stripe.*
+
+val stripe = StripeAccounts(apiKey)
+
+val balance = stripe.withAccount(AccountId("acct_example")) {
+    v1().balance().retrieve()
+}
+
+val link = stripe.withPlatform {
+    v1().accountLinks().create(onboardingParams)
+}
+```
+
+Each block receives a native `StripeClient`, runs on `Dispatchers.IO` and
+returns its last expression. Use the receiver's services inside the block.
+Static SDK calls and other clients do not inherit its account. Each connected
+block has its own client, and platform calls reuse `stripe.platformClient`.
+
+### Use the originating account in a webhook
+
+Pass `StripeAccounts` to `StripeWebhooks` to access the client from a handler.
+The receiver exposes `event`, `data`, `previous`, `accountId` and `stripe`.
+Existing two-argument handlers still work.
+
+```kotlin
+val converted = stripeHandler<Subscription>(trialBecameActive() and connectedAccount()) {
+    val customer = stripe.await { v1().customers().retrieve(data.customer) }
+    onboarding.welcome(customer)
+}
+
+val webhooks = StripeWebhooks(signingSecret, listOf(converted), accounts = StripeAccounts(apiKey))
+```
+
+Use `platformAccount()` to match platform events, `connectedAccount()` for any
+connected account, or `connectedAccount(AccountId("acct_example"))` for one.
+These filters need no API credentials. They inspect the verified event's
+top-level account independently of the payload model. They do not configure
+the endpoint's delivery scope in Stripe. Use the signing secret for the
+destination sending these events.
+
+Spring Boot supplies the same client as a handler argument when you configure
+`hndrs.stripe.api-key` or provide a `StripeAccounts` bean.
+
+```kotlin
+@StripeEvent(StripeEventType.CUSTOMER__SUBSCRIPTION__UPDATED)
+suspend fun updated(subscription: Subscription, stripe: StripeClient) {
+    val customer = stripe.await { v1().customers().retrieve(subscription.customer) }
+    billing.refresh(customer)
+}
+```
+
+Conditions and handlers share a lazily resolved client for each delivery.
+It uses the event's connected account when present and the platform otherwise.
+Client access fails for events with a separate authentication `context`,
+missing credentials, unknown key prefixes, or missing or mismatched
+`livemode`. The library recognizes test and live secret and restricted keys.
+For mixed-mode deliveries, use `liveMode()` or `testMode()` to filter before
+requesting a client.
+
+### Resolve a business identifier
+
+With Spring Boot, register a resolver for your application's identifier type.
+For example, a merchant repository can map an authorized merchant to its Stripe
+account.
+
+```kotlin
+@JvmInline
+value class MerchantId(val value: UUID)
+
+@Component
+class MerchantAccountResolver(
+    private val merchants: MerchantRepository,
+) : ConnectedAccountResolver<MerchantId> {
+    override suspend fun resolve(source: MerchantId): AccountId {
+        val merchant = merchants.requireAuthorizedMerchant(source)
+        return AccountId(checkNotNull(merchant.stripeAccountId))
+    }
+}
+```
+
+The auto-configured `StripeAccounts` looks up the resolver by the identifier's
+runtime class when you call `withAccount`.
+
+```kotlin
+val payment = stripe.withAccount(merchantId) {
+    v1().paymentIntents().create(params)
+}
+```
+
+If several beans resolve the same identifier type, mark one as `@Primary`
+or pass the resolver explicitly. Missing or ambiguous beans fail the call.
+Use the explicit form in standalone Kotlin too.
+
+```kotlin
+val payment = stripe.withAccount(merchantId, resolver) {
+    v1().paymentIntents().create(params)
+}
+```
+
+Resolution runs once before entering the block. A failed lookup propagates
+to the caller and no platform request is made. For delayed operations such as
+capture, persist the resolved account ID alongside the PaymentIntent ID and
+reuse that account even if the merchant's mapping changes.
+
+### Custom clients
+
+Use `StripeAccounts(apiKey) { setMaxNetworkRetries(2) }` to configure the
+SDK builder for both platform and connected clients. Spring Boot exposes the
+platform client as the standard `StripeClient` bean. If you already provide
+a `StripeClient` bean, auto-configuration backs off because its settings
+cannot be copied. Provide a `StripeAccounts` bean explicitly in that case.
 
 ## Delivery guarantees
 

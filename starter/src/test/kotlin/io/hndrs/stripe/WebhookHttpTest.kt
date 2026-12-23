@@ -1,7 +1,9 @@
 package io.hndrs.stripe
 
 import com.stripe.Stripe
+import com.stripe.StripeClient
 import com.stripe.model.Customer
+import com.stripe.model.Event
 import com.stripe.net.Webhook
 import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.FunSpec
@@ -33,8 +35,17 @@ class WebhookHttpTest : FunSpec() {
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
-    class App {
+    class App(private val platform: StripeClient) {
         val calls = AtomicInteger()
+        val accountCalls = AtomicInteger()
+
+        @StripeEvent(StripeEventType.CUSTOMER__DELETED)
+        suspend fun deleted(customer: Customer, stripe: StripeClient, event: Event) {
+            check(customer.id == "cus_test")
+            check((stripe === platform) == (event.account == null))
+            accountCalls.incrementAndGet()
+        }
+
         val updates = AtomicInteger()
         val emailChanges = AtomicInteger()
 
@@ -117,7 +128,10 @@ class WebhookHttpTest : FunSpec() {
 
     private fun exercise(type: WebApplicationType) {
         SpringApplicationBuilder(App::class.java).web(type)
-            .properties("server.port=0", "hndrs.stripe.signing-secret=whsec_test", "hndrs.stripe.webhook-path=/hook")
+            .properties(
+                "server.port=0", "hndrs.stripe.signing-secret=whsec_test", "hndrs.stripe.webhook-path=/hook",
+                "hndrs.stripe.api-key=sk_test_example",
+            )
             .run().use { context ->
                 val endpoint = Endpoint(context.environment.getRequiredProperty("local.server.port"), "/hook")
                 assertSoftly {
@@ -125,6 +139,9 @@ class WebhookHttpTest : FunSpec() {
                     endpoint.post("cus_test") shouldBe 204
                     context.getBean(App::class.java).calls.get() shouldBe 4
                     endpoint.post("cus_failure") shouldBe 500
+                    endpoint.post("cus_test", eventType = "customer.deleted") shouldBe 204
+                    endpoint.post("cus_test", eventType = "customer.deleted", account = "acct_1") shouldBe 204
+                    context.getBean(App::class.java).accountCalls.get() shouldBe 2
                     endpoint.post("cus_unknown", eventType = "customer.updated") shouldBe 204
                     context.getBean(App::class.java).updates.get() shouldBe 0
                     endpoint.post("cus_test", eventType = "customer.updated") shouldBe 204
@@ -145,8 +162,10 @@ class WebhookHttpTest : FunSpec() {
             secret: String = "whsec_test",
             eventType: String = "customer.created",
             previous: String = "{}",
+            account: String? = null,
         ): Int {
-            val body = """{"object":"event","type":"$eventType","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id","email":"new@example.com"},"previous_attributes":$previous}}"""
+            val origin = account?.let { """"account":"$it",""" }.orEmpty()
+            val body = """{"object":"event","livemode":false,${origin}"type":"$eventType","api_version":"${Stripe.API_VERSION}","data":{"object":{"object":"customer","id":"$id","email":"new@example.com"},"previous_attributes":$previous}}"""
             val request = HttpRequest.newBuilder(url)
                 .header("Stripe-Signature", Webhook.Signature.generateSignatureHeader(body, secret))
                 .header("Content-Type", "application/json")

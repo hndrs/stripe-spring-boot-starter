@@ -2,6 +2,8 @@ package io.hndrs.autoconfiguration
 
 import com.stripe.Stripe
 import com.stripe.StripeClient
+import io.hndrs.stripe.ConnectedAccountResolver
+import io.hndrs.stripe.StripeAccounts
 import io.hndrs.stripe.StripeEventWebhook
 import io.hndrs.stripe.StripeHandler
 import io.hndrs.stripe.StripeWebhooks
@@ -17,18 +19,31 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.ResolvableType
 
 @AutoConfiguration
 @ConditionalOnClass(Stripe::class)
 class StripeWebhookAutoConfiguration {
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(StripeClient::class)
+    @ConditionalOnMissingBean(StripeClient::class)
+    @ConditionalOnProperty("hndrs.stripe.api-key")
     class ClientConfiguration {
         @Bean
+        fun stripeClient(accounts: StripeAccounts) = accounts.platformClient
+
+        @Bean
         @ConditionalOnMissingBean
-        @ConditionalOnProperty("hndrs.stripe.api-key")
-        fun stripeClient(@Value("\${hndrs.stripe.api-key}") key: String) =
-            StripeClient(key.also { require(it.isNotBlank()) })
+        fun stripeAccounts(
+            @Value("\${hndrs.stripe.api-key}") key: String,
+            factory: ConfigurableListableBeanFactory,
+        ): StripeAccounts {
+            val resolver = ConnectedAccountResolver<Any> { source ->
+                val type = ResolvableType.forClassWithGenerics(ConnectedAccountResolver::class.java, source.javaClass)
+                factory.getBeanProvider<ConnectedAccountResolver<Any>>(type).getObject().resolve(source)
+            }
+            return StripeAccounts(key, resolver)
+        }
     }
 
     enum class RegistrationMode { DISABLED, ADDITIVE }
@@ -45,7 +60,7 @@ class StripeWebhookAutoConfiguration {
         factory: ConfigurableListableBeanFactory,
     ): StripeEventWebhook {
         val routes = handlers + annotatedHandlers(factory)
-        val webhooks = StripeWebhooks(secret, routes)
+        val webhooks = StripeWebhooks(secret, routes, factory.getBeanProvider(StripeAccounts::class.java).ifAvailable)
         if (mode == RegistrationMode.ADDITIVE && routes.isNotEmpty()) {
             require(endpointId.isNotBlank()) { "Set hndrs.stripe.webhook.endpoint-id for ADDITIVE registration" }
             val client = factory.getBean(StripeClient::class.java)
