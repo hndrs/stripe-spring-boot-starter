@@ -21,8 +21,9 @@ internal class AccountApi : AutoCloseable {
         }
         start()
     }
+    val baseUrl = "http://127.0.0.1:${server.address.port}"
     val stripe = StripeAccounts("sk_test_fake") {
-        setApiBase("http://127.0.0.1:${server.address.port}")
+        setApiBase(baseUrl)
     }
 
     override fun close() = server.stop(0)
